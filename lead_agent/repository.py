@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -235,6 +236,120 @@ class LeadRepository:
         with self._connect() as db:
             db.execute("UPDATE companies SET notes=?, updated_at=? WHERE id=?", (notes, utc_now(), company_id))
 
+    def create_user(
+        self,
+        username: str,
+        display_name: str,
+        password_hash: str,
+        role: str,
+        enabled: bool = True,
+        must_change_password: bool = True,
+    ) -> int:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """INSERT INTO users(
+                    username, display_name, password_hash, role, enabled,
+                    must_change_password, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    username,
+                    display_name,
+                    password_hash,
+                    role,
+                    int(enabled),
+                    int(must_change_password),
+                    utc_now(),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def get_user(self, user_id: int) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return dict(row) if row is not None else None
+
+    def get_user_by_username(self, username: str) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def list_users(self) -> list[dict[str, Any]]:
+        self.initialize()
+        with self._connect() as db:
+            return [
+                dict(row)
+                for row in db.execute("SELECT * FROM users ORDER BY username, id").fetchall()
+            ]
+
+    def set_user_enabled(self, user_id: int, enabled: bool) -> None:
+        self.initialize()
+        with self._connect() as db:
+            db.execute(
+                "UPDATE users SET enabled = ?, updated_at = ? WHERE id = ?",
+                (int(enabled), utc_now(), user_id),
+            )
+
+    def set_password_hash(
+        self,
+        user_id: int,
+        password_hash: str,
+        must_change_password: bool = False,
+    ) -> None:
+        self.initialize()
+        with self._connect() as db:
+            db.execute(
+                """UPDATE users
+                SET password_hash = ?, must_change_password = ?, updated_at = ?
+                WHERE id = ?""",
+                (password_hash, int(must_change_password), utc_now(), user_id),
+            )
+
+    def record_login_failure(
+        self,
+        username: str,
+        client_ip: str,
+        attempted_at: datetime | str,
+    ) -> None:
+        self.initialize()
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO login_attempts(
+                    username, client_ip, succeeded, attempted_at
+                ) VALUES (?, ?, 0, ?)""",
+                (username, client_ip, _timestamp(attempted_at)),
+            )
+
+    def count_recent_login_failures(
+        self,
+        username: str,
+        client_ip: str,
+        since: datetime | str,
+    ) -> int:
+        self.initialize()
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT COUNT(*) FROM login_attempts
+                WHERE username = ? AND client_ip = ? AND succeeded = 0
+                    AND attempted_at >= ?""",
+                (username, client_ip, _timestamp(since)),
+            ).fetchone()
+            return int(row[0])
+
+    def clear_login_failures(self, username: str, client_ip: str) -> None:
+        self.initialize()
+        with self._connect() as db:
+            db.execute(
+                """DELETE FROM login_attempts
+                WHERE username = ? AND client_ip = ? AND succeeded = 0""",
+                (username, client_ip),
+            )
+
     def record_crawl_run(self, values: dict[str, Any]) -> int:
         with self._connect() as db:
             columns = ["started_at", "finished_at", "status", "pages_seen", "pages_saved", "pages_skipped", "failures", "message"]
@@ -258,3 +373,7 @@ def _normalize_name(name: str) -> str:
 def _domain(url: str) -> str:
     from urllib.parse import urlparse
     return (urlparse(url).hostname or "").lower().removeprefix("www.")
+
+
+def _timestamp(value: datetime | str) -> str:
+    return value.isoformat() if isinstance(value, datetime) else value

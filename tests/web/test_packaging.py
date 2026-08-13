@@ -9,4 +9,6 @@ def test_web_templates_are_declared_as_package_data():
 
     package_data = pyproject.get("tool", {}).get("setuptools", {}).get("package-data", {})
 
-    assert package_data.get("lead_agent.web") == ["templates/*.html"]
+    patterns = package_data.get("lead_agent.web", [])
+    assert "templates/*.html" in patterns
+    assert "templates/errors/*.html" in patterns
