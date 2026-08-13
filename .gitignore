@@ -15,7 +15,7 @@ seeds.yaml
 
 # Local design sessions and secrets
 .superpowers/
+.worktrees/
 .env
 .env.*
 !.env.example
-
