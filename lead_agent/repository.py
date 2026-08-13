@@ -236,6 +236,49 @@ class LeadRepository:
         with self._connect() as db:
             db.execute("UPDATE companies SET notes=?, updated_at=? WHERE id=?", (notes, utc_now(), company_id))
 
+    def set_contact_blocked(self, company_id: int, blocked: bool) -> None:
+        self.initialize()
+        with self._connect() as db:
+            db.execute(
+                "UPDATE companies SET contact_blocked = ?, updated_at = ? WHERE id = ?",
+                (int(blocked), utc_now(), company_id),
+            )
+
+    def record_search_history(
+        self,
+        user_id: int,
+        raw_query: str,
+        filters_json: str,
+        unknown_text: str,
+        result_count: int,
+    ) -> int:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """INSERT INTO search_history(
+                    user_id, raw_query, filters_json, unknown_text, result_count
+                ) VALUES (?, ?, ?, ?, ?)""",
+                (user_id, raw_query, filters_json, unknown_text, result_count),
+            )
+            return int(cursor.lastrowid)
+
+    def list_search_history(
+        self,
+        user_id: int,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        safe_limit = max(1, min(500, int(limit)))
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT * FROM search_history
+                WHERE user_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?""",
+                (user_id, safe_limit),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def create_user(
         self,
         username: str,

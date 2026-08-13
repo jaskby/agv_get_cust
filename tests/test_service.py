@@ -1,4 +1,9 @@
+import json
+import sqlite3
+
+import lead_agent.service as service
 from lead_agent.config import CrawlConfig, SeedSource
+from lead_agent.models import Company
 from lead_agent.service import LeadAgent
 
 
@@ -11,3 +16,192 @@ def test_agent_crawls_saves_scores_and_searches_without_duplicates(tmp_path, sam
     assert second.saved_companies == 1
     assert len(agent.repository.list_companies()) == 1
     assert agent.search("全国 WMS WCS 立体库", 10)[0]["name"] == "华智智能物流系统有限公司"
+
+
+def test_search_ranks_preferred_industry_and_excludes_blocked(tmp_path):
+    agent = LeadAgent(tmp_path / "search.sqlite3")
+    auto = agent.repository.upsert_company(
+        Company(
+            name="汽车项目集成商",
+            canonical_url="https://auto.example",
+            score=80,
+        )
+    )
+    food = agent.repository.upsert_company(
+        Company(
+            name="食品项目集成商",
+            canonical_url="https://food.example",
+            score=90,
+        )
+    )
+    blocked = agent.repository.upsert_company(
+        Company(
+            name="禁止联系企业",
+            canonical_url="https://blocked.example",
+            score=99,
+        )
+    )
+    agent.repository.add_tags(auto, {"AGV", "汽车"})
+    agent.repository.add_tags(food, {"AGV", "食品"})
+    agent.repository.add_tags(blocked, {"AGV", "汽车"})
+    agent.repository.set_contact_blocked(blocked, True)
+    user_id = agent.repository.create_user(
+        "sales-search",
+        "搜索销售",
+        "hash",
+        "sales",
+        True,
+        False,
+    )
+
+    rows = agent.search("全国AGV，优先汽车行业", user_id=user_id)
+
+    assert [row["id"] for row in rows] == [auto, food]
+    history = agent.repository.list_search_history(user_id, limit=20)
+    assert history[0]["result_count"] == 2
+    assert history[0]["raw_query"] == "全国AGV，优先汽车行业"
+
+    included = agent.search("全国AGV，优先汽车行业", include_blocked=True)
+    assert [row["id"] for row in included] == [blocked, auto, food]
+
+
+def test_search_filters_location_stage_and_limit_and_records_unknown_text(tmp_path):
+    agent = LeadAgent(tmp_path / "filtered-search.sqlite3")
+    first = agent.repository.upsert_company(
+        Company(
+            name="苏州汽车一号",
+            canonical_url="https://suzhou-one.example",
+            province="江苏",
+            city="苏州",
+            region="华东",
+            score=85,
+        )
+    )
+    second = agent.repository.upsert_company(
+        Company(
+            name="苏州汽车二号",
+            canonical_url="https://suzhou-two.example",
+            province="江苏",
+            city="苏州",
+            region="华东",
+            score=80,
+        )
+    )
+    won = agent.repository.upsert_company(
+        Company(
+            name="苏州已成交",
+            canonical_url="https://suzhou-won.example",
+            province="江苏",
+            city="苏州",
+            region="华东",
+            score=99,
+        )
+    )
+    outside = agent.repository.upsert_company(
+        Company(
+            name="深圳汽车项目",
+            canonical_url="https://shenzhen.example",
+            province="广东",
+            city="深圳",
+            region="华南",
+            score=100,
+        )
+    )
+    for company_id in (first, second, won, outside):
+        agent.repository.add_tags(company_id, {"AGV", "汽车"})
+    with sqlite3.connect(agent.repository.path) as db:
+        db.executemany(
+            "UPDATE companies SET sales_stage = ? WHERE id = ?",
+            [
+                ("interested", first),
+                ("interested", second),
+                ("won", won),
+                ("interested", outside),
+            ],
+        )
+    user_id = agent.repository.create_user(
+        "sales-filter",
+        "筛选销售",
+        "hash",
+        "sales",
+        True,
+        False,
+    )
+
+    rows = agent.search(
+        "找50家华东江苏省苏州市AGV有意向，排除已成交，有海外交付经验",
+        limit=1,
+        user_id=user_id,
+    )
+
+    assert [row["id"] for row in rows] == [first]
+    history = agent.repository.list_search_history(user_id, limit=1)[0]
+    filters = json.loads(history["filters_json"])
+    assert filters["regions"] == ["华东"]
+    assert filters["provinces"] == ["江苏"]
+    assert filters["cities"] == ["苏州"]
+    assert filters["stages"] == ["interested"]
+    assert filters["exclude_stages"] == ["won"]
+    assert filters["limit"] == 50
+    assert "海外交付经验" in history["unknown_text"]
+    assert history["result_count"] == 1
+
+
+def test_explicit_search_limit_is_safely_capped(tmp_path):
+    agent = LeadAgent(tmp_path / "limit.sqlite3")
+    company_ids = []
+    for index in range(3):
+        company_id = agent.repository.upsert_company(
+            Company(
+                name=f"AGV企业{index}",
+                canonical_url=f"https://limit-{index}.example",
+                score=100 - index,
+            )
+        )
+        agent.repository.add_tags(company_id, {"AGV"})
+        company_ids.append(company_id)
+
+    assert [row["id"] for row in agent.search("找3家AGV企业", limit=0)] == [
+        company_ids[0]
+    ]
+    assert len(agent.search("找1家AGV企业", limit=999)) == 3
+
+
+def test_search_history_is_newest_first_and_has_a_safe_limit(tmp_path):
+    agent = LeadAgent(tmp_path / "history.sqlite3")
+    user_id = agent.repository.create_user(
+        "sales-history",
+        "历史销售",
+        "hash",
+        "sales",
+        True,
+        False,
+    )
+    agent.search("第一次查询", user_id=user_id)
+    agent.search("第二次查询", user_id=user_id)
+
+    newest = agent.repository.list_search_history(user_id, limit=0)
+
+    assert len(newest) == 1
+    assert newest[0]["raw_query"] == "第二次查询"
+
+
+def test_infer_location_and_crawl_populate_province_and_city(tmp_path, sample_html):
+    localized_html = sample_html.replace(
+        "服务汽车、锂电、家电制造客户",
+        "地址：江苏省苏州市工业园区。服务汽车、锂电、家电制造客户",
+    )
+    assert service.infer_location("地址：江苏省苏州市工业园区") == ("江苏", "苏州")
+    agent = LeadAgent(tmp_path / "location.sqlite3")
+    agent.run(
+        "全国 AGV",
+        [SeedSource("https://location.example/", "苏州集成商", "company_url")],
+        CrawlConfig(max_depth=0, delay_seconds=0),
+        fetcher=lambda url, config: localized_html,
+    )
+
+    rows = agent.search("江苏苏州AGV")
+
+    assert len(rows) == 1
+    assert rows[0]["province"] == "江苏"
+    assert rows[0]["city"] == "苏州"

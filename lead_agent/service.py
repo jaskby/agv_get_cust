@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,7 @@ from urllib.parse import urlparse
 from .config import CrawlConfig, SeedSource
 from .crawler import CrawlResult, PublicSiteCrawler
 from .models import Activity, Company
-from .query_parser import LeadQuery, parse_query
+from .query_parser import CITY_TERMS, PROVINCE_TERMS, LeadQuery, parse_query
 from .repository import LeadRepository
 from .scoring import score_company
 
@@ -44,7 +45,8 @@ class LeadAgent:
             score, breakdown = score_company(company, page.tags, page.evidences)
             company.score = score
             company.score_breakdown = breakdown
-            company.region = _infer_region(page.text)
+            company.province, company.city = infer_location(page.text)
+            company.region = _infer_region(page.text, company.province)
             key = self.repository.upsert_company(company)
             saved_keys.add(key)
             self.repository.add_tags(key, page.tags | page.industries)
@@ -54,16 +56,41 @@ class LeadAgent:
         matches = self.search(query_text)
         return AgentReport(query, len(result.pages), len(saved_keys), len(result.skipped_urls), len(result.failures), matches)
 
-    def search(self, query_text: str, limit: int = 50) -> list[dict[str, Any]]:
+    def search(
+        self,
+        query_text: str,
+        limit: int | None = None,
+        user_id: int | None = None,
+        include_blocked: bool = False,
+    ) -> list[dict[str, Any]]:
         query = parse_query(query_text)
         matches: list[dict[str, Any]] = []
         for row in self.repository.list_companies():
+            if not include_blocked and int(row.get("contact_blocked", 0) or 0):
+                continue
             tags = self.repository.get_tags(row["id"])
             if query.matches(row, tags):
                 row["tags"] = tags
                 row["score_breakdown"] = row.pop("score_breakdown_json", "{}")
                 matches.append(row)
-        return matches[:limit]
+        matches.sort(key=lambda row: int(row["id"]))
+        matches.sort(key=lambda row: str(row.get("updated_at", "")), reverse=True)
+        matches.sort(key=lambda row: int(row.get("score", 0) or 0), reverse=True)
+        matches.sort(
+            key=lambda row: bool(query.preferred_industries & set(row["tags"])),
+            reverse=True,
+        )
+        result_limit = _safe_limit(query.limit if limit is None else limit)
+        results = matches[:result_limit]
+        if user_id is not None:
+            self.repository.record_search_history(
+                user_id,
+                query.raw_query,
+                json.dumps(query.as_filters(), ensure_ascii=False),
+                query.unknown_text,
+                len(results),
+            )
+        return results
 
     def update_status(self, company_id: int, status: str) -> None:
         self.repository.update_status(company_id, status)
@@ -72,8 +99,61 @@ class LeadAgent:
         self.repository.add_activity(activity)
 
 
-def _infer_region(text: str) -> str:
+def infer_location(text: str) -> tuple[str, str]:
+    province = next(
+        (term for term in sorted(PROVINCE_TERMS, key=len, reverse=True) if term in text),
+        "",
+    )
+    city = next(
+        (term for term in sorted(CITY_TERMS, key=len, reverse=True) if term in text),
+        "",
+    )
+    return province, city
+
+
+def _safe_limit(value: int) -> int:
+    return max(1, min(500, int(value)))
+
+
+_PROVINCE_REGIONS = {
+    "北京": "华北",
+    "天津": "华北",
+    "河北": "华北",
+    "山西": "华北",
+    "内蒙古": "华北",
+    "辽宁": "东北",
+    "吉林": "东北",
+    "黑龙江": "东北",
+    "上海": "华东",
+    "江苏": "华东",
+    "浙江": "华东",
+    "安徽": "华东",
+    "福建": "华东",
+    "江西": "华东",
+    "山东": "华东",
+    "河南": "华中",
+    "湖北": "华中",
+    "湖南": "华中",
+    "广东": "华南",
+    "广西": "华南",
+    "海南": "华南",
+    "香港": "华南",
+    "澳门": "华南",
+    "重庆": "西南",
+    "四川": "西南",
+    "贵州": "西南",
+    "云南": "西南",
+    "西藏": "西南",
+    "陕西": "西北",
+    "甘肃": "西北",
+    "青海": "西北",
+    "宁夏": "西北",
+    "新疆": "西北",
+}
+
+
+def _infer_region(text: str, province: str = "") -> str:
     for region in ("华东", "华南", "华中", "华北", "西南", "西北", "东北"):
         if region in text:
             return region
-    return ""
+    return _PROVINCE_REGIONS.get(province, "")
