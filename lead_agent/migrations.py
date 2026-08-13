@@ -228,6 +228,10 @@ def _prepare_migration_tables(db: sqlite3.Connection) -> None:
 
     for ddl in _MIGRATION_TABLE_DDLS.values():
         db.execute(ddl)
+    db.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_duplicate_candidates_company_pair
+        ON duplicate_candidates(company_id, candidate_company_id)"""
+    )
 
 
 def _validate_migration_tables(db: sqlite3.Connection) -> None:
@@ -255,6 +259,8 @@ def apply_migrations(db: sqlite3.Connection) -> None:
             "SELECT 1 FROM schema_migrations WHERE version = ?",
             (MIGRATION_VERSION,),
         ).fetchone():
+            _prepare_migration_tables(db)
+            _validate_migration_tables(db)
             db.execute("RELEASE SAVEPOINT lead_agent_schema_migration")
             return
 
@@ -343,10 +349,6 @@ def _apply_version_one(db: sqlite3.Connection) -> None:
     )
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_login_attempts_identity_time ON login_attempts(username, client_ip, attempted_at)"
-    )
-    db.execute(
-        """CREATE UNIQUE INDEX IF NOT EXISTS idx_duplicate_candidates_company_pair
-        ON duplicate_candidates(company_id, candidate_company_id)"""
     )
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_duplicate_candidates_status ON duplicate_candidates(status, created_at)"

@@ -327,3 +327,84 @@ def test_existing_sales_stage_and_complete_migration_table_data_are_preserved(tm
             "SELECT display_name FROM users WHERE username = 'existing-sales'"
         ).fetchone()[0] == "现有销售"
         assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
+
+
+def test_recorded_version_rebuilds_empty_incomplete_migration_table(tmp_path):
+    db_path = tmp_path / "versioned-empty-users.sqlite3"
+    with sqlite3.connect(db_path) as db:
+        db.executescript(
+            """
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO schema_migrations(version) VALUES (1);
+            CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT);
+            """
+        )
+
+    LeadRepository(db_path).initialize()
+
+    with sqlite3.connect(db_path) as db:
+        assert {
+            "id",
+            "username",
+            "display_name",
+            "password_hash",
+            "role",
+            "enabled",
+            "must_change_password",
+            "created_at",
+            "updated_at",
+        } == {row[1] for row in db.execute("PRAGMA table_info(users)")}
+        assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
+
+
+def test_recorded_version_preserves_nonempty_incomplete_table_and_version(tmp_path):
+    db_path = tmp_path / "versioned-nonempty-users.sqlite3"
+    with sqlite3.connect(db_path) as db:
+        db.executescript(
+            """
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO schema_migrations(version) VALUES (1);
+            CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT);
+            INSERT INTO users VALUES (1, 'legacy');
+            """
+        )
+
+    with pytest.raises(sqlite3.OperationalError, match="users"):
+        LeadRepository(db_path).initialize()
+
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT * FROM users").fetchall() == [(1, "legacy")]
+        assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
+
+
+def test_recorded_version_preserves_complete_tables_and_manual_sales_stage(tmp_path):
+    db_path = tmp_path / "versioned-complete.sqlite3"
+    repo = LeadRepository(db_path)
+    company_id = repo.upsert_company(Company(name="已版本化客户"))
+    with sqlite3.connect(db_path) as db:
+        db.execute(
+            """INSERT INTO users(
+                username, display_name, password_hash, role, enabled, must_change_password
+            ) VALUES ('versioned-sales', '已版本化销售', 'hash', 'sales', 1, 0)"""
+        )
+        db.execute(
+            "UPDATE companies SET status = 'pending_review', sales_stage = 'won' WHERE id = ?",
+            (company_id,),
+        )
+
+    repo.initialize()
+
+    with sqlite3.connect(db_path) as db:
+        assert db.execute(
+            "SELECT display_name FROM users WHERE username = 'versioned-sales'"
+        ).fetchone()[0] == "已版本化销售"
+        assert db.execute(
+            "SELECT sales_stage FROM companies WHERE id = ?", (company_id,)
+        ).fetchone()[0] == "won"
+        assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
