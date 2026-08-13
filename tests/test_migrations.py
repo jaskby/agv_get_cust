@@ -66,6 +66,15 @@ MALFORMED_NONEMPTY_TABLES = {
             1, 'legacy', '203.0.113.1', 0, '2025-01-01'
         )""",
     ),
+    "auth_sessions": (
+        """CREATE TABLE auth_sessions (
+            id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL, user_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT
+        )""",
+        """INSERT INTO auth_sessions VALUES (
+            1, 'legacy-token', 99, '2025-01-01', '2025-01-02', NULL
+        )""",
+    ),
     "duplicate_candidates": (
         """CREATE TABLE duplicate_candidates (
             id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL,
@@ -183,8 +192,35 @@ def test_current_database_gets_versioned_schema_and_legal_sales_stage_default(tm
             "crawl_sources",
             "crawl_failures",
             "login_attempts",
+            "auth_sessions",
             "duplicate_candidates",
         } <= tables
+        assert {
+            "id",
+            "token_hash",
+            "user_id",
+            "created_at",
+            "expires_at",
+            "revoked_at",
+        } == {row[1] for row in db.execute("PRAGMA table_info(auth_sessions)")}
+        assert {
+            (row[3], row[2], row[4], row[6])
+            for row in db.execute("PRAGMA foreign_key_list(auth_sessions)")
+        } == {("user_id", "users", "id", "CASCADE")}
+        unique_auth_session_keys = {
+            tuple(
+                column[2]
+                for column in db.execute(f"PRAGMA index_info({index[1]})")
+            )
+            for index in db.execute("PRAGMA index_list(auth_sessions)")
+            if index[2]
+        }
+        assert ("token_hash",) in unique_auth_session_keys
+        auth_session_indexes = {
+            row[1] for row in db.execute("PRAGMA index_list(auth_sessions)")
+        }
+        assert "idx_auth_sessions_user_state" in auth_session_indexes
+        assert "idx_auth_sessions_expiry" in auth_session_indexes
         company_columns = {row[1] for row in db.execute("PRAGMA table_info(companies)")}
         assert {
             "verification_status",
@@ -358,6 +394,27 @@ def test_recorded_version_rebuilds_empty_incomplete_migration_table(tmp_path):
             "updated_at",
         } == {row[1] for row in db.execute("PRAGMA table_info(users)")}
         assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
+
+
+def test_recorded_version_one_creates_missing_auth_sessions_without_new_version(tmp_path):
+    db_path = tmp_path / "versioned-missing-auth-sessions.sqlite3"
+    repo = LeadRepository(db_path)
+    repo.initialize()
+    with sqlite3.connect(db_path) as db:
+        db.execute("DROP TABLE auth_sessions")
+        assert db.execute(
+            "SELECT version FROM schema_migrations"
+        ).fetchall() == [(1,)]
+
+    repo.initialize()
+
+    with sqlite3.connect(db_path) as db:
+        assert {
+            "id", "token_hash", "user_id", "created_at", "expires_at", "revoked_at"
+        } == {row[1] for row in db.execute("PRAGMA table_info(auth_sessions)")}
+        assert db.execute(
+            "SELECT version FROM schema_migrations"
+        ).fetchall() == [(1,)]
 
 
 def test_recorded_version_preserves_nonempty_incomplete_table_and_version(tmp_path):

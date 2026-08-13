@@ -1,10 +1,15 @@
 from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import sqlite3
+import threading
 
 import pytest
 
 from lead_agent.auth import (
     AuthenticationError,
     AuthService,
+    AuthSessionService,
     LoginRateLimited,
     PasswordHasher,
 )
@@ -12,6 +17,20 @@ from lead_agent.repository import LeadRepository
 
 
 STRONG_PASSWORD = "StrongPassword!1"
+
+
+class SpyPasswordHasher:
+    def __init__(self):
+        self.hash_calls = []
+        self.verify_calls = []
+
+    def hash(self, password: str) -> str:
+        self.hash_calls.append(password)
+        return f"hash:{password}"
+
+    def verify(self, encoded: str, password: str) -> bool:
+        self.verify_calls.append((encoded, password))
+        return encoded == f"hash:{password}"
 
 
 def test_argon2_hash_never_contains_plain_password():
@@ -96,6 +115,49 @@ def test_authentication_uses_same_error_for_unknown_disabled_and_wrong_password(
         ) == 1
 
 
+def test_all_authentication_failure_paths_perform_one_password_verify(tmp_path):
+    repo = LeadRepository(tmp_path / "constant-verify.sqlite3")
+    hasher = SpyPasswordHasher()
+    auth = AuthService(repo, password_hasher=hasher)
+    assert len(hasher.hash_calls) == 1
+    dummy_hash = f"hash:{hasher.hash_calls[0]}"
+    repo.create_user("sales", "小林", "hash:CorrectPassword!1", "sales", True, False)
+    repo.create_user(
+        "disabled", "停用账号", "hash:CorrectPassword!1", "sales", False, False
+    )
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+
+    attempts = (
+        ("missing", "AnyPassword!1", "203.0.113.1", dummy_hash),
+        ("disabled", "CorrectPassword!1", "203.0.113.2", "hash:CorrectPassword!1"),
+        ("sales", "WrongPassword!9", "203.0.113.3", "hash:CorrectPassword!1"),
+    )
+    for username, password, client_ip, expected_hash in attempts:
+        before = len(hasher.verify_calls)
+        with pytest.raises(AuthenticationError, match="^用户名或密码错误$"):
+            auth.authenticate(username, password, client_ip, now)
+        assert len(hasher.verify_calls) == before + 1
+        assert hasher.verify_calls[-1] == (expected_hash, password)
+
+    assert len(hasher.hash_calls) == 1
+
+
+def test_corrupt_stored_argon_hash_is_a_generic_authentication_failure(tmp_path):
+    repo = LeadRepository(tmp_path / "corrupt-hash.sqlite3")
+    repo.create_user(
+        "corrupt", "损坏密码", "$argon2id$broken", "sales", True, False
+    )
+    auth = AuthService(repo)
+
+    with pytest.raises(AuthenticationError, match="^用户名或密码错误$"):
+        auth.authenticate(
+            "corrupt",
+            STRONG_PASSWORD,
+            "203.0.113.4",
+            datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc),
+        )
+
+
 def test_successful_authentication_clears_only_matching_identity_failures(tmp_path):
     repo = LeadRepository(tmp_path / "clear-failures.sqlite3")
     hasher = PasswordHasher()
@@ -141,3 +203,233 @@ def test_rate_limit_ignores_old_failures_and_other_identity(tmp_path):
     user = auth.authenticate("admin", STRONG_PASSWORD, "203.0.113.9", now)
 
     assert user["username"] == "admin"
+
+
+def test_repository_reads_only_active_auth_session_with_fresh_user(tmp_path):
+    repo = LeadRepository(tmp_path / "auth-sessions.sqlite3")
+    user_id = repo.create_user(
+        "sales", "小林", "hash", "sales", enabled=True, must_change_password=False
+    )
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+    expires_at = now + timedelta(hours=12)
+
+    session_id = repo.create_auth_session("a" * 64, user_id, now, expires_at)
+    session = repo.get_active_auth_session("a" * 64, now)
+
+    assert session is not None
+    assert session["session_id"] == session_id
+    assert session["id"] == user_id
+    assert session["username"] == "sales"
+    repo.set_user_enabled(user_id, False)
+    refreshed = repo.get_active_auth_session("a" * 64, now)
+    assert refreshed is not None
+    assert refreshed["enabled"] == 0
+
+
+def test_repository_revokes_one_auth_session_without_revoking_another(tmp_path):
+    repo = LeadRepository(tmp_path / "single-revoke.sqlite3")
+    user_id = repo.create_user("sales", "小林", "hash", "sales", True, False)
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+    expires_at = now + timedelta(hours=12)
+    repo.create_auth_session("a" * 64, user_id, now, expires_at)
+    repo.create_auth_session("b" * 64, user_id, now, expires_at)
+
+    repo.revoke_auth_session("a" * 64, now)
+
+    assert repo.get_active_auth_session("a" * 64, now) is None
+    assert repo.get_active_auth_session("b" * 64, now) is not None
+
+
+def test_repository_revokes_all_user_sessions_and_cleans_inactive_rows(tmp_path):
+    repo = LeadRepository(tmp_path / "user-revoke.sqlite3")
+    first_user = repo.create_user("first", "甲", "hash", "sales", True, False)
+    second_user = repo.create_user("second", "乙", "hash", "sales", True, False)
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+    repo.create_auth_session("a" * 64, first_user, now, now + timedelta(hours=12))
+    repo.create_auth_session("b" * 64, first_user, now, now + timedelta(hours=12))
+    repo.create_auth_session("c" * 64, second_user, now, now - timedelta(seconds=1))
+    repo.create_auth_session("d" * 64, second_user, now, now + timedelta(hours=12))
+
+    repo.revoke_user_auth_sessions(first_user, now)
+    deleted = repo.cleanup_auth_sessions(now)
+
+    assert deleted == 3
+    assert repo.get_active_auth_session("a" * 64, now) is None
+    assert repo.get_active_auth_session("b" * 64, now) is None
+    assert repo.get_active_auth_session("c" * 64, now) is None
+    assert repo.get_active_auth_session("d" * 64, now) is not None
+
+
+def test_login_failure_reservation_caps_identity_at_five_and_cleans_old_rows(tmp_path):
+    repo = LeadRepository(tmp_path / "failure-reservation.sqlite3")
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+    repo.record_login_failure("old-user", "203.0.113.1", now - timedelta(minutes=16))
+
+    allowed = [
+        repo.reserve_login_failure("sales", "203.0.113.9", now)
+        for _ in range(6)
+    ]
+
+    assert allowed == [True, True, True, True, True, False]
+    assert repo.count_recent_login_failures(
+        "sales", "203.0.113.9", now - timedelta(minutes=15)
+    ) == 5
+    with sqlite3.connect(repo.path) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM login_attempts WHERE username = ?",
+            ("old-user",),
+        ).fetchone()[0] == 0
+
+
+def test_login_attempt_storage_bounds_identity_values_without_changing_user_lookup(tmp_path):
+    repo = LeadRepository(tmp_path / "bounded-attempts.sqlite3")
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+    long_username = "u" * 256
+    long_ip = "i" * 128
+
+    assert repo.reserve_login_failure(long_username, long_ip, now) is True
+
+    with sqlite3.connect(repo.path) as db:
+        stored = db.execute(
+            "SELECT username, client_ip FROM login_attempts"
+        ).fetchone()
+    assert stored == ("u" * 128, "i" * 64)
+    assert repo.get_user_by_username(long_username) is None
+
+    hasher = PasswordHasher()
+    repo.create_user(
+        long_username,
+        "长用户名销售",
+        hasher.hash(STRONG_PASSWORD),
+        "sales",
+        True,
+        False,
+    )
+    user = AuthService(repo, password_hasher=hasher).authenticate(
+        long_username,
+        STRONG_PASSWORD,
+        "203.0.113.55",
+        now,
+    )
+    assert user["username"] == long_username
+
+
+def test_concurrent_bad_password_attempts_atomically_stop_after_five(tmp_path):
+    repo = LeadRepository(tmp_path / "concurrent-rate.sqlite3")
+    hasher = PasswordHasher()
+    repo.create_user("sales", "小林", hasher.hash(STRONG_PASSWORD), "sales", True, False)
+    auth = AuthService(repo, password_hasher=hasher)
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+    start = threading.Barrier(12)
+
+    def attempt(_: int) -> type[Exception]:
+        start.wait()
+        try:
+            auth.authenticate("sales", "WrongPassword!9", "203.0.113.9", now)
+        except (AuthenticationError, LoginRateLimited) as exc:
+            return type(exc)
+        raise AssertionError("bad password authenticated")
+
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        outcomes = list(executor.map(attempt, range(12)))
+
+    assert outcomes.count(AuthenticationError) == 5
+    assert outcomes.count(LoginRateLimited) == 7
+    assert repo.count_recent_login_failures(
+        "sales", "203.0.113.9", now - timedelta(minutes=15)
+    ) == 5
+
+
+def test_concurrent_bootstrap_admin_creates_one_account_without_overwrite(tmp_path):
+    repo = LeadRepository(tmp_path / "concurrent-bootstrap.sqlite3")
+    auth = AuthService(repo)
+    start = threading.Barrier(12)
+
+    def bootstrap(index: int) -> int:
+        start.wait()
+        return auth.bootstrap_admin("admin", f"BootstrapPassword!{index:02d}")
+
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        user_ids = list(executor.map(bootstrap, range(12)))
+
+    assert len(set(user_ids)) == 1
+    users = repo.list_users()
+    assert len(users) == 1
+    assert users[0]["username"] == "admin"
+    assert users[0]["role"] == "admin"
+    assert users[0]["must_change_password"] == 1
+
+
+def test_bootstrap_admin_never_overwrites_existing_non_admin_account(tmp_path):
+    repo = LeadRepository(tmp_path / "existing-bootstrap.sqlite3")
+    existing_id = repo.create_user(
+        "admin", "同名销售", "existing-hash", "sales", False, False
+    )
+
+    returned_id = AuthService(repo).bootstrap_admin("admin", STRONG_PASSWORD)
+
+    assert returned_id == existing_id
+    user = repo.get_user(existing_id)
+    assert user is not None
+    assert user["display_name"] == "同名销售"
+    assert user["password_hash"] == "existing-hash"
+    assert user["role"] == "sales"
+    assert user["enabled"] == 0
+    assert user["must_change_password"] == 0
+
+
+def test_auth_session_service_stores_only_sha256_hash_and_expires_after_twelve_hours(tmp_path):
+    repo = LeadRepository(tmp_path / "session-service.sqlite3")
+    user_id = repo.create_user("sales", "小林", "hash", "sales", True, False)
+    sessions = AuthSessionService(repo)
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+
+    first_token = sessions.create(user_id, now)
+    second_token = sessions.create(user_id, now)
+
+    assert first_token != second_token
+    assert len(first_token) >= 43
+    assert sessions.resolve(first_token, now + timedelta(hours=11, minutes=59)) is not None
+    assert sessions.resolve(first_token, now + timedelta(hours=12)) is None
+    with sqlite3.connect(repo.path) as db:
+        stored = db.execute(
+            "SELECT token_hash FROM auth_sessions ORDER BY id"
+        ).fetchall()
+    assert stored == [
+        (hashlib.sha256(first_token.encode()).hexdigest(),),
+        (hashlib.sha256(second_token.encode()).hexdigest(),),
+    ]
+    assert all(first_token not in row[0] and second_token not in row[0] for row in stored)
+
+
+def test_auth_session_service_revokes_one_device_or_all_user_devices(tmp_path):
+    repo = LeadRepository(tmp_path / "session-revocation-service.sqlite3")
+    first_user = repo.create_user("first", "甲", "hash", "sales", True, False)
+    second_user = repo.create_user("second", "乙", "hash", "sales", True, False)
+    sessions = AuthSessionService(repo)
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+    first_device = sessions.create(first_user, now)
+    second_device = sessions.create(first_user, now)
+    other_user_device = sessions.create(second_user, now)
+
+    sessions.revoke(first_device, now)
+
+    assert sessions.resolve(first_device, now) is None
+    assert sessions.resolve(second_device, now) is not None
+    sessions.revoke_user(first_user, now)
+    assert sessions.resolve(second_device, now) is None
+    assert sessions.resolve(other_user_device, now) is not None
+
+
+def test_auth_session_service_cleans_expired_and_revoked_sessions(tmp_path):
+    repo = LeadRepository(tmp_path / "session-cleanup-service.sqlite3")
+    user_id = repo.create_user("sales", "小林", "hash", "sales", True, False)
+    sessions = AuthSessionService(repo)
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+    revoked = sessions.create(user_id, now)
+    sessions.create(user_id, now - timedelta(hours=13))
+    active = sessions.create(user_id, now)
+    sessions.revoke(revoked, now)
+
+    assert sessions.cleanup(now) == 2
+    assert sessions.resolve(active, now) is not None

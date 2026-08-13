@@ -1,8 +1,12 @@
 import pytest
+import base64
+from fastapi.testclient import TestClient
+import json
 
 from lead_agent.auth import PasswordHasher
+from lead_agent.web.app import create_app
 
-from .conftest import TEST_SALES_PASSWORD, _csrf
+from .conftest import TEST_SALES_PASSWORD, _csrf, _login
 
 
 def test_login_page_establishes_session_and_has_accessible_form(web_client):
@@ -18,14 +22,30 @@ def test_login_page_establishes_session_and_has_accessible_form(web_client):
 
 
 def test_sales_login_redirects_to_dashboard(web_client, sales_credentials):
+    anonymous_csrf = _csrf(web_client)
     response = web_client.post(
         "/login",
-        data={**sales_credentials, "csrf_token": _csrf(web_client)},
+        data={**sales_credentials, "csrf_token": anonymous_csrf},
         follow_redirects=False,
     )
 
     assert response.status_code == 303
     assert response.headers["location"] == "/app"
+    assert _csrf(web_client, "/app") != anonymous_csrf
+
+
+def test_signed_cookie_holds_random_session_token_not_user_id(
+    authenticated_sales_client,
+):
+    signed_cookie = authenticated_sales_client.cookies.get("session")
+    assert signed_cookie
+    encoded_payload = signed_cookie.split(".", 1)[0]
+    payload = json.loads(
+        base64.b64decode(encoded_payload + "=" * (-len(encoded_payload) % 4))
+    )
+
+    assert "user_id" not in payload
+    assert len(payload["auth_session_token"]) >= 43
 
 
 @pytest.mark.parametrize("csrf_value", [None, "incorrect-csrf-token"])
@@ -109,6 +129,43 @@ def test_logout_requires_csrf_before_clearing_session(authenticated_sales_client
     assert protected.headers["location"] == "/login"
 
 
+def test_logout_revokes_a_copied_cookie(authenticated_sales_client):
+    copied_cookie = authenticated_sales_client.cookies.get("session")
+    assert copied_cookie
+    copied_client = TestClient(authenticated_sales_client.app)
+    copied_client.cookies.set("session", copied_cookie)
+    assert copied_client.get("/app").status_code == 200
+
+    response = authenticated_sales_client.post(
+        "/logout",
+        data={"csrf_token": _csrf(authenticated_sales_client, "/app")},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    copied_response = copied_client.get("/app", follow_redirects=False)
+    assert copied_response.status_code == 303
+    assert copied_response.headers["location"] == "/login"
+
+
+def test_logging_out_one_device_does_not_revoke_another(
+    authenticated_sales_client, sales_credentials, web_settings
+):
+    with TestClient(create_app(web_settings)) as second_device:
+        _login(second_device, sales_credentials["username"], sales_credentials["password"])
+        assert authenticated_sales_client.get("/app").status_code == 200
+        assert second_device.get("/app").status_code == 200
+
+        logout = authenticated_sales_client.post(
+            "/logout",
+            data={"csrf_token": _csrf(authenticated_sales_client, "/app")},
+            follow_redirects=False,
+        )
+
+        assert logout.status_code == 303
+        assert second_device.get("/app").status_code == 200
+
+
 def test_password_page_requires_login(web_client):
     response = web_client.get("/account/password", follow_redirects=False)
 
@@ -169,26 +226,46 @@ def test_change_password_rejects_bad_csrf_before_updating_hash(must_change_passw
     assert after["must_change_password"] == 1
 
 
-def test_change_password_succeeds_and_removes_forced_change(must_change_password_client):
+def test_change_password_rotates_session_and_revokes_all_old_cookies(
+    must_change_password_client, web_settings
+):
     new_password = "ChangedPassword!2"
+    old_cookie = must_change_password_client.cookies.get("session")
+    old_csrf = _csrf(must_change_password_client, "/account/password")
+    assert old_cookie
+    with TestClient(create_app(web_settings)) as second_device:
+        _login(second_device, "temporary", TEST_SALES_PASSWORD)
+        second_cookie = second_device.cookies.get("session")
+        assert second_cookie and second_cookie != old_cookie
 
-    response = must_change_password_client.post(
-        "/account/password",
-        data={
-            "current_password": TEST_SALES_PASSWORD,
-            "new_password": new_password,
-            "csrf_token": _csrf(must_change_password_client, "/account/password"),
-        },
-        follow_redirects=False,
-    )
+        response = must_change_password_client.post(
+            "/account/password",
+            data={
+                "current_password": TEST_SALES_PASSWORD,
+                "new_password": new_password,
+                "csrf_token": old_csrf,
+            },
+            follow_redirects=False,
+        )
 
-    assert response.status_code == 303
-    assert response.headers["location"] == "/app"
+        assert response.status_code == 303
+        assert response.headers["location"] == "/app"
+        assert must_change_password_client.cookies.get("session") != old_cookie
+        assert _csrf(must_change_password_client, "/app") != old_csrf
+        assert must_change_password_client.get("/app").status_code == 200
+        old_second = second_device.get("/app", follow_redirects=False)
+        assert old_second.status_code == 303
+        assert old_second.headers["location"] == "/login"
+
+    copied_old_device = TestClient(must_change_password_client.app)
+    copied_old_device.cookies.set("session", old_cookie)
+    copied_response = copied_old_device.get("/app", follow_redirects=False)
+    assert copied_response.status_code == 303
+    assert copied_response.headers["location"] == "/login"
     user = must_change_password_client.app.state.repository.get_user_by_username("temporary")
     assert user is not None
     assert user["must_change_password"] == 0
     assert PasswordHasher().verify(user["password_hash"], new_password) is True
-    assert must_change_password_client.get("/app").status_code == 200
 
 
 def test_authentication_failures_do_not_disclose_account_state(web_client, sales_credentials):
@@ -242,6 +319,8 @@ def test_disabling_account_invalidates_the_next_request(authenticated_sales_clie
     repo = authenticated_sales_client.app.state.repository
     user = repo.get_user_by_username("sales")
     assert user is not None
+    copied_cookie = authenticated_sales_client.cookies.get("session")
+    assert copied_cookie
     repo.set_user_enabled(int(user["id"]), False)
 
     response = authenticated_sales_client.get("/app", follow_redirects=False)
@@ -252,3 +331,8 @@ def test_disabling_account_invalidates_the_next_request(authenticated_sales_clie
     still_logged_out = authenticated_sales_client.get("/app", follow_redirects=False)
     assert still_logged_out.status_code == 303
     assert still_logged_out.headers["location"] == "/login"
+    copied_client = TestClient(authenticated_sales_client.app)
+    copied_client.cookies.set("session", copied_cookie)
+    copied_response = copied_client.get("/app", follow_redirects=False)
+    assert copied_response.status_code == 303
+    assert copied_response.headers["location"] == "/login"

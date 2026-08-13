@@ -44,7 +44,10 @@ def login(
         return _login_response(request, str(exc), username, status_code=401)
 
     request.session.clear()
-    request.session["user_id"] = int(user["id"])
+    request.session["auth_session_token"] = request.app.state.auth_service.sessions.create(
+        int(user["id"]),
+        datetime.now(timezone.utc),
+    )
     csrf_token(request)
     location = "/account/password" if user["must_change_password"] else "/app"
     return RedirectResponse(location, status_code=303)
@@ -56,6 +59,10 @@ def logout(
     csrf_value: str = Form("", alias="csrf_token"),
 ) -> Response:
     validate_csrf(request, csrf_value)
+    request.app.state.auth_service.sessions.revoke(
+        str(request.session.get("auth_session_token", "")),
+        datetime.now(timezone.utc),
+    )
     request.session.clear()
     return RedirectResponse("/login", status_code=303)
 
@@ -88,6 +95,14 @@ def change_password(
         password_hash,
         must_change_password=False,
     )
+    now = datetime.now(timezone.utc)
+    request.app.state.auth_service.sessions.revoke_user(int(user["id"]), now)
+    request.session.clear()
+    request.session["auth_session_token"] = request.app.state.auth_service.sessions.create(
+        int(user["id"]),
+        now,
+    )
+    csrf_token(request)
     return RedirectResponse("/app", status_code=303)
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -21,14 +22,19 @@ def validate_csrf(request: Request, supplied: str) -> None:
 
 
 def current_user(request: Request) -> dict[str, Any] | None:
-    user_id = request.session.get("user_id")
-    if user_id is None:
+    raw_token = str(request.session.get("auth_session_token", ""))
+    if not raw_token:
         return None
-    try:
-        user = request.app.state.repository.get_user(int(user_id))
-    except (TypeError, ValueError):
-        user = None
+    user = request.app.state.auth_service.sessions.resolve(
+        raw_token,
+        datetime.now(timezone.utc),
+    )
     if user is None or not bool(user["enabled"]):
+        if user is not None:
+            request.app.state.auth_service.sessions.revoke(
+                raw_token,
+                datetime.now(timezone.utc),
+            )
         request.session.clear()
         return None
     return user

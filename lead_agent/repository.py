@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -264,6 +264,41 @@ class LeadRepository:
             )
             return int(cursor.lastrowid)
 
+    def create_user_if_absent(
+        self,
+        username: str,
+        display_name: str,
+        password_hash: str,
+        role: str,
+        enabled: bool = True,
+        must_change_password: bool = True,
+    ) -> int:
+        self.initialize()
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO users(
+                    username, display_name, password_hash, role, enabled,
+                    must_change_password, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(username) DO NOTHING""",
+                (
+                    username,
+                    display_name,
+                    password_hash,
+                    role,
+                    int(enabled),
+                    int(must_change_password),
+                    utc_now(),
+                ),
+            )
+            row = db.execute(
+                "SELECT id FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+            if row is None:
+                raise sqlite3.IntegrityError("user insert did not produce a row")
+            return int(row[0])
+
     def get_user(self, user_id: int) -> dict[str, Any] | None:
         self.initialize()
         with self._connect() as db:
@@ -317,13 +352,50 @@ class LeadRepository:
         attempted_at: datetime | str,
     ) -> None:
         self.initialize()
+        stored_username, stored_client_ip = _login_attempt_identity(username, client_ip)
         with self._connect() as db:
             db.execute(
                 """INSERT INTO login_attempts(
                     username, client_ip, succeeded, attempted_at
                 ) VALUES (?, ?, 0, ?)""",
-                (username, client_ip, _timestamp(attempted_at)),
+                (stored_username, stored_client_ip, _timestamp(attempted_at)),
             )
+
+    def reserve_login_failure(
+        self,
+        username: str,
+        client_ip: str,
+        attempted_at: datetime,
+        window: timedelta = timedelta(minutes=15),
+        limit: int = 5,
+    ) -> bool:
+        self.initialize()
+        stored_username, stored_client_ip = _login_attempt_identity(username, client_ip)
+        attempted_at_text = _timestamp(attempted_at)
+        cutoff_text = _timestamp(attempted_at - window)
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "DELETE FROM login_attempts WHERE attempted_at < ?",
+                (cutoff_text,),
+            )
+            count = int(
+                db.execute(
+                    """SELECT COUNT(*) FROM login_attempts
+                    WHERE username = ? AND client_ip = ? AND succeeded = 0
+                        AND attempted_at >= ?""",
+                    (stored_username, stored_client_ip, cutoff_text),
+                ).fetchone()[0]
+            )
+            if count >= limit:
+                return False
+            db.execute(
+                """INSERT INTO login_attempts(
+                    username, client_ip, succeeded, attempted_at
+                ) VALUES (?, ?, 0, ?)""",
+                (stored_username, stored_client_ip, attempted_at_text),
+            )
+            return True
 
     def count_recent_login_failures(
         self,
@@ -332,23 +404,101 @@ class LeadRepository:
         since: datetime | str,
     ) -> int:
         self.initialize()
+        stored_username, stored_client_ip = _login_attempt_identity(username, client_ip)
         with self._connect() as db:
             row = db.execute(
                 """SELECT COUNT(*) FROM login_attempts
                 WHERE username = ? AND client_ip = ? AND succeeded = 0
                     AND attempted_at >= ?""",
-                (username, client_ip, _timestamp(since)),
+                (stored_username, stored_client_ip, _timestamp(since)),
             ).fetchone()
             return int(row[0])
 
     def clear_login_failures(self, username: str, client_ip: str) -> None:
         self.initialize()
+        stored_username, stored_client_ip = _login_attempt_identity(username, client_ip)
         with self._connect() as db:
             db.execute(
                 """DELETE FROM login_attempts
                 WHERE username = ? AND client_ip = ? AND succeeded = 0""",
-                (username, client_ip),
+                (stored_username, stored_client_ip),
             )
+
+    def create_auth_session(
+        self,
+        token_hash: str,
+        user_id: int,
+        created_at: datetime | str,
+        expires_at: datetime | str,
+    ) -> int:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """INSERT INTO auth_sessions(
+                    token_hash, user_id, created_at, expires_at
+                ) VALUES (?, ?, ?, ?)""",
+                (
+                    token_hash,
+                    user_id,
+                    _timestamp(created_at),
+                    _timestamp(expires_at),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def get_active_auth_session(
+        self,
+        token_hash: str,
+        now: datetime | str,
+    ) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT sessions.id AS session_id, users.*
+                FROM auth_sessions AS sessions
+                JOIN users ON users.id = sessions.user_id
+                WHERE sessions.token_hash = ?
+                    AND sessions.revoked_at IS NULL
+                    AND sessions.expires_at > ?""",
+                (token_hash, _timestamp(now)),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def revoke_auth_session(
+        self,
+        token_hash: str,
+        revoked_at: datetime | str,
+    ) -> None:
+        self.initialize()
+        with self._connect() as db:
+            db.execute(
+                """UPDATE auth_sessions SET revoked_at = ?
+                WHERE token_hash = ? AND revoked_at IS NULL""",
+                (_timestamp(revoked_at), token_hash),
+            )
+
+    def revoke_user_auth_sessions(
+        self,
+        user_id: int,
+        revoked_at: datetime | str,
+    ) -> None:
+        self.initialize()
+        with self._connect() as db:
+            db.execute(
+                """UPDATE auth_sessions SET revoked_at = ?
+                WHERE user_id = ? AND revoked_at IS NULL""",
+                (_timestamp(revoked_at), user_id),
+            )
+
+    def cleanup_auth_sessions(self, now: datetime | str) -> int:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """DELETE FROM auth_sessions
+                WHERE revoked_at IS NOT NULL OR expires_at <= ?""",
+                (_timestamp(now),),
+            )
+            return int(cursor.rowcount)
 
     def record_crawl_run(self, values: dict[str, Any]) -> int:
         with self._connect() as db:
@@ -377,3 +527,7 @@ def _domain(url: str) -> str:
 
 def _timestamp(value: datetime | str) -> str:
     return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _login_attempt_identity(username: str, client_ip: str) -> tuple[str, str]:
+    return username[:128], client_ip[:64]
