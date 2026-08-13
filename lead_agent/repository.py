@@ -345,6 +345,51 @@ class LeadRepository:
                 (password_hash, int(must_change_password), utc_now(), user_id),
             )
 
+    def rotate_password_and_sessions(
+        self,
+        user_id: int,
+        password_hash: str,
+        must_change_password: bool,
+        revoked_at: datetime | str,
+        new_token_hash: str,
+        created_at: datetime | str,
+        expires_at: datetime | str,
+    ) -> int:
+        self.initialize()
+        revoked_at_text = _timestamp(revoked_at)
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            updated = db.execute(
+                """UPDATE users
+                SET password_hash = ?, must_change_password = ?, updated_at = ?
+                WHERE id = ?""",
+                (
+                    password_hash,
+                    int(must_change_password),
+                    revoked_at_text,
+                    user_id,
+                ),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("用户不存在")
+            db.execute(
+                """UPDATE auth_sessions SET revoked_at = ?
+                WHERE user_id = ? AND revoked_at IS NULL""",
+                (revoked_at_text, user_id),
+            )
+            inserted = db.execute(
+                """INSERT INTO auth_sessions(
+                    token_hash, user_id, created_at, expires_at
+                ) VALUES (?, ?, ?, ?)""",
+                (
+                    new_token_hash,
+                    user_id,
+                    _timestamp(created_at),
+                    _timestamp(expires_at),
+                ),
+            )
+            return int(inserted.lastrowid)
+
     def record_login_failure(
         self,
         username: str,

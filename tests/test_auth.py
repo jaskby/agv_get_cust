@@ -421,6 +421,82 @@ def test_auth_session_service_revokes_one_device_or_all_user_devices(tmp_path):
     assert sessions.resolve(other_user_device, now) is not None
 
 
+def test_password_change_rolls_back_credentials_and_sessions_when_rotation_fails(
+    tmp_path,
+):
+    repo = LeadRepository(tmp_path / "atomic-password-rotation.sqlite3")
+    user_id = repo.create_user(
+        "sales", "小林", "old-password-hash", "sales", True, True
+    )
+    sessions = AuthSessionService(repo)
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+    old_token = sessions.create(user_id, now)
+
+    with sqlite3.connect(repo.path) as db:
+        db.execute(
+            """CREATE TRIGGER abort_password_rotation
+            BEFORE INSERT ON auth_sessions
+            BEGIN
+                SELECT RAISE(ABORT, 'forced auth session insert failure');
+            END"""
+        )
+
+    with pytest.raises(sqlite3.IntegrityError, match="forced auth session insert failure"):
+        sessions.rotate_after_password_change(
+            user_id,
+            "new-password-hash",
+            must_change_password=False,
+            now=now + timedelta(minutes=1),
+        )
+
+    unchanged = repo.get_user(user_id)
+    assert unchanged is not None
+    assert unchanged["password_hash"] == "old-password-hash"
+    assert unchanged["must_change_password"] == 1
+    assert sessions.resolve(old_token, now + timedelta(minutes=1)) is not None
+    with sqlite3.connect(repo.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0] == 1
+        db.execute("DROP TRIGGER abort_password_rotation")
+
+    new_token = sessions.rotate_after_password_change(
+        user_id,
+        "new-password-hash",
+        must_change_password=False,
+        now=now + timedelta(minutes=2),
+    )
+
+    updated = repo.get_user(user_id)
+    assert updated is not None
+    assert updated["password_hash"] == "new-password-hash"
+    assert updated["must_change_password"] == 0
+    assert sessions.resolve(old_token, now + timedelta(minutes=2)) is None
+    assert sessions.resolve(new_token, now + timedelta(minutes=2)) is not None
+    with sqlite3.connect(repo.path) as db:
+        rows = db.execute(
+            "SELECT token_hash, revoked_at FROM auth_sessions ORDER BY id"
+        ).fetchall()
+    assert rows[0][1] is not None
+    assert rows[1] == (hashlib.sha256(new_token.encode()).hexdigest(), None)
+    assert new_token not in rows[1][0]
+
+
+def test_atomic_password_rotation_rejects_missing_user(tmp_path):
+    repo = LeadRepository(tmp_path / "missing-password-user.sqlite3")
+    repo.initialize()
+    now = datetime(2026, 8, 14, 9, 0, tzinfo=timezone.utc)
+
+    with pytest.raises(ValueError, match="用户不存在"):
+        repo.rotate_password_and_sessions(
+            999_999,
+            "new-password-hash",
+            False,
+            now,
+            "a" * 64,
+            now,
+            now + timedelta(hours=12),
+        )
+
+
 def test_auth_session_service_cleans_expired_and_revoked_sessions(tmp_path):
     repo = LeadRepository(tmp_path / "session-cleanup-service.sqlite3")
     user_id = repo.create_user("sales", "小林", "hash", "sales", True, False)

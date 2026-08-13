@@ -67,6 +67,25 @@ class AuthSessionService:
     def revoke_user(self, user_id: int, now: datetime) -> None:
         self.repository.revoke_user_auth_sessions(user_id, now)
 
+    def rotate_after_password_change(
+        self,
+        user_id: int,
+        password_hash: str,
+        must_change_password: bool,
+        now: datetime,
+    ) -> str:
+        raw_token = secrets.token_urlsafe(32)
+        self.repository.rotate_password_and_sessions(
+            user_id,
+            password_hash,
+            must_change_password,
+            now,
+            _token_hash(raw_token),
+            now,
+            now + self.max_age,
+        )
+        return raw_token
+
     def cleanup(self, now: datetime) -> int:
         return self.repository.cleanup_auth_sessions(now)
 

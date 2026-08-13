@@ -90,18 +90,17 @@ def change_password(
     except ValueError as exc:
         return _password_response(request, user, str(exc), status_code=400)
 
-    request.app.state.repository.set_password_hash(
-        int(user["id"]),
-        password_hash,
-        must_change_password=False,
-    )
     now = datetime.now(timezone.utc)
-    request.app.state.auth_service.sessions.revoke_user(int(user["id"]), now)
-    request.session.clear()
-    request.session["auth_session_token"] = request.app.state.auth_service.sessions.create(
-        int(user["id"]),
-        now,
+    new_session_token = (
+        request.app.state.auth_service.sessions.rotate_after_password_change(
+            int(user["id"]),
+            password_hash,
+            must_change_password=False,
+            now=now,
+        )
     )
+    request.session.clear()
+    request.session["auth_session_token"] = new_session_token
     csrf_token(request)
     return RedirectResponse("/app", status_code=303)
 
