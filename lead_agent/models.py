@@ -20,6 +20,21 @@ class CompanyStatus(StrEnum):
     INVALID = "invalid"
 
 
+class UserRole(StrEnum):
+    ADMIN = "admin"
+    SALES = "sales"
+
+
+class SalesStage(StrEnum):
+    PENDING = "pending"
+    CONTACTED = "contacted"
+    INTERESTED = "interested"
+    QUOTING = "quoting"
+    WON = "won"
+    DEFERRED = "deferred"
+    INVALID = "invalid"
+
+
 @dataclass
 class Company:
     name: str

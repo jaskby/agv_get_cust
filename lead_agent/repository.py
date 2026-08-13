@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .migrations import apply_migrations
 from .models import Activity, Company, Evidence, dataclass_dict, utc_now
 
 
@@ -90,6 +91,7 @@ class LeadRepository:
                 );
                 """
             )
+            apply_migrations(db)
 
     def upsert_company(self, company: Company) -> int:
         self.initialize()
@@ -99,7 +101,7 @@ class LeadRepository:
             row = None
             if domain:
                 row = db.execute("SELECT * FROM companies WHERE domain = ?", (domain,)).fetchone()
-            if row is None:
+            if row is None and not domain and company.address:
                 row = db.execute(
                     "SELECT * FROM companies WHERE normalized_name = ? AND address = ?",
                     (normalized_name, company.address),
@@ -107,15 +109,37 @@ class LeadRepository:
             values = dataclass_dict(company)
             values.update(normalized_name=normalized_name, domain=domain, score_breakdown_json=json.dumps(company.score_breakdown, ensure_ascii=False))
             if row is None:
-                columns = ["name", "normalized_name", "domain", "canonical_url", "province", "city", "region", "description", "public_phone", "public_email", "contact_form_url", "address", "score", "score_breakdown_json", "status", "notes", "first_seen_at", "last_crawled_at", "updated_at"]
+                candidate_ids = [
+                    int(candidate["id"])
+                    for candidate in db.execute(
+                        "SELECT id FROM companies WHERE normalized_name = ? ORDER BY id",
+                        (normalized_name,),
+                    )
+                ]
+                columns = ["name", "normalized_name", "domain", "canonical_url", "province", "city", "region", "description", "public_phone", "public_email", "contact_form_url", "address", "score", "score_breakdown_json", "first_seen_at", "last_crawled_at", "updated_at"]
                 db.execute(
                     f"INSERT INTO companies ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})",
                     tuple(values.get(column, "") for column in columns),
                 )
-                return int(db.execute("SELECT last_insert_rowid()").fetchone()[0])
+                company_id = int(db.execute("SELECT last_insert_rowid()").fetchone()[0])
+                db.executemany(
+                    """INSERT OR IGNORE INTO duplicate_candidates(
+                        company_id, candidate_company_id, reason, status
+                    ) VALUES (?, ?, 'same_normalized_name', 'open')""",
+                    [tuple(sorted((candidate_id, company_id))) for candidate_id in candidate_ids],
+                )
+                return company_id
 
             company_id = int(row["id"])
-            merged = {key: (values[key] if values.get(key) not in (None, "", 0, {}) else row[key]) for key in values if key in row.keys()}
+            harvested_columns = (
+                "name", "normalized_name", "domain", "canonical_url", "province", "city",
+                "region", "description", "public_phone", "public_email", "contact_form_url",
+                "address", "score", "last_crawled_at",
+            )
+            merged = {
+                key: (values[key] if values.get(key) not in (None, "", 0, {}) else row[key])
+                for key in harvested_columns
+            }
             merged["updated_at"] = utc_now()
             merged["score_breakdown_json"] = values["score_breakdown_json"] if company.score_breakdown else row["score_breakdown_json"]
             db.execute(
@@ -123,7 +147,7 @@ class LeadRepository:
                 canonical_url=:canonical_url, province=:province, city=:city, region=:region,
                 description=:description, public_phone=:public_phone, public_email=:public_email,
                 contact_form_url=:contact_form_url, address=:address, score=:score,
-                score_breakdown_json=:score_breakdown_json, status=:status, notes=:notes,
+                score_breakdown_json=:score_breakdown_json,
                 last_crawled_at=:last_crawled_at, updated_at=:updated_at WHERE id=:id""",
                 {**merged, "id": company_id},
             )

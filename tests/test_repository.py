@@ -1,3 +1,7 @@
+import sqlite3
+
+import pytest
+
 from lead_agent.models import Activity, Company, Evidence
 from lead_agent.repository import LeadRepository
 
@@ -23,3 +27,85 @@ def test_repository_initializes_upserts_deduplicates_and_persists(tmp_path):
     assert row["status"] == "contacted"
     assert len(reopened.list_evidence(key)) == 1
     assert len(reopened.list_activities(key)) == 1
+
+
+def test_upsert_preserves_sales_owned_fields(tmp_path):
+    db = tmp_path / "sales-fields.sqlite3"
+    repo = LeadRepository(db)
+    key = repo.upsert_company(
+        Company(
+            name="华智智能物流系统有限公司",
+            canonical_url="https://huazhi.example/",
+            public_phone="021-11111111",
+        )
+    )
+    with sqlite3.connect(db) as connection:
+        cursor = connection.execute(
+            """INSERT INTO users(username, display_name, password_hash, role)
+            VALUES ('sales-1', '销售一', 'hash', 'sales')"""
+        )
+        assigned_user_id = int(cursor.lastrowid)
+        connection.execute(
+            """UPDATE companies SET
+                sales_stage = 'won', contact_blocked = 1, assigned_user_id = ?,
+                notes = '销售备注', last_contact_at = '2026-08-01T09:00:00+00:00',
+                next_action_at = '2026-08-20T09:00:00+00:00'
+            WHERE id = ?""",
+            (assigned_user_id, key),
+        )
+
+    assert repo.upsert_company(
+        Company(
+            name="华智智能物流系统有限公司",
+            canonical_url="https://www.huazhi.example/",
+            public_phone="021-22222222",
+            notes="采集内容不应覆盖销售备注",
+        )
+    ) == key
+
+    row = repo.get_company(key)
+    assert row["public_phone"] == "021-22222222"
+    assert row["sales_stage"] == "won"
+    assert row["contact_blocked"] == 1
+    assert row["assigned_user_id"] == assigned_user_id
+    assert row["notes"] == "销售备注"
+    assert row["last_contact_at"] == "2026-08-01T09:00:00+00:00"
+    assert row["next_action_at"] == "2026-08-20T09:00:00+00:00"
+
+
+def test_same_name_with_insufficient_identity_evidence_creates_ordered_candidate(tmp_path):
+    db = tmp_path / "duplicates.sqlite3"
+    repo = LeadRepository(db)
+    first_id = repo.upsert_company(
+        Company(name="同名系统集成商", canonical_url="https://first.example/")
+    )
+    second_id = repo.upsert_company(
+        Company(name="同名系统集成商", canonical_url="https://second.example/")
+    )
+
+    assert second_id != first_id
+    assert len(repo.list_companies()) == 2
+    ordered_pair = tuple(sorted((first_id, second_id)))
+    with sqlite3.connect(db) as connection:
+        candidate = connection.execute(
+            """SELECT company_id, candidate_company_id, reason, status
+            FROM duplicate_candidates"""
+        ).fetchone()
+        assert candidate == (*ordered_pair, "same_normalized_name", "open")
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """INSERT INTO duplicate_candidates(
+                    company_id, candidate_company_id, reason, status
+                ) VALUES (?, ?, 'same_normalized_name', 'open')""",
+                ordered_pair,
+            )
+
+
+def test_new_crawler_company_does_not_seed_sales_notes(tmp_path):
+    repo = LeadRepository(tmp_path / "new-company-notes.sqlite3")
+
+    company_id = repo.upsert_company(
+        Company(name="新采集客户", notes="这是采集内容，不是销售备注")
+    )
+
+    assert repo.get_company(company_id)["notes"] == ""
