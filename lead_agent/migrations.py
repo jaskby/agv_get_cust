@@ -1,9 +1,139 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 
 
 MIGRATION_VERSION = 1
+
+_MIGRATION_TABLE_DDLS = {
+    "users": """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'sales')),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            must_change_password INTEGER NOT NULL DEFAULT 1
+                CHECK (must_change_password IN (0, 1)),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
+    "search_history": """
+        CREATE TABLE IF NOT EXISTS search_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            raw_query TEXT NOT NULL,
+            filters_json TEXT NOT NULL DEFAULT '{}',
+            unknown_text TEXT NOT NULL DEFAULT '',
+            result_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
+    "crawl_sources": """
+        CREATE TABLE IF NOT EXISTS crawl_sources (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            url TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
+    "crawl_failures": """
+        CREATE TABLE IF NOT EXISTS crawl_failures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            crawl_run_id INTEGER NOT NULL REFERENCES crawl_runs(id) ON DELETE CASCADE,
+            source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,
+            url TEXT NOT NULL,
+            error TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
+    "login_attempts": """
+        CREATE TABLE IF NOT EXISTS login_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            client_ip TEXT NOT NULL,
+            succeeded INTEGER NOT NULL DEFAULT 0 CHECK (succeeded IN (0, 1)),
+            attempted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
+    "duplicate_candidates": """
+        CREATE TABLE IF NOT EXISTS duplicate_candidates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            candidate_company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            reason TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open', 'merged', 'dismissed')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CHECK (company_id < candidate_company_id)
+        )
+    """,
+}
+
+_REQUIRED_COLUMNS = {
+    "users": {
+        "id", "username", "display_name", "password_hash", "role", "enabled",
+        "must_change_password", "created_at", "updated_at",
+    },
+    "search_history": {
+        "id", "user_id", "raw_query", "filters_json", "unknown_text", "result_count",
+        "created_at",
+    },
+    "crawl_sources": {
+        "id", "name", "url", "source_type", "enabled", "created_by_user_id",
+        "created_at", "updated_at",
+    },
+    "crawl_failures": {
+        "id", "crawl_run_id", "source_id", "url", "error", "created_at",
+    },
+    "login_attempts": {
+        "id", "username", "client_ip", "succeeded", "attempted_at",
+    },
+    "duplicate_candidates": {
+        "id", "company_id", "candidate_company_id", "reason", "status", "created_at",
+        "updated_at",
+    },
+}
+
+_REQUIRED_CHECKS = {
+    "users": {
+        "check(rolein('admin','sales'))",
+        "check(enabledin(0,1))",
+        "check(must_change_passwordin(0,1))",
+    },
+    "crawl_sources": {"check(enabledin(0,1))"},
+    "login_attempts": {"check(succeededin(0,1))"},
+    "duplicate_candidates": {
+        "check(statusin('open','merged','dismissed'))",
+        "check(company_id<candidate_company_id)",
+    },
+}
+
+_REQUIRED_FOREIGN_KEYS = {
+    "search_history": {("user_id", "users", "id", "SET NULL")},
+    "crawl_sources": {("created_by_user_id", "users", "id", "SET NULL")},
+    "crawl_failures": {
+        ("crawl_run_id", "crawl_runs", "id", "CASCADE"),
+        ("source_id", "crawl_sources", "id", "SET NULL"),
+    },
+    "duplicate_candidates": {
+        ("company_id", "companies", "id", "CASCADE"),
+        ("candidate_company_id", "companies", "id", "CASCADE"),
+    },
+}
+
+_REQUIRED_UNIQUE_KEYS = {
+    "users": {("username",)},
+    "duplicate_candidates": {("company_id", "candidate_company_id")},
+}
 
 
 def _columns(db: sqlite3.Connection, table: str) -> set[str]:
@@ -21,6 +151,92 @@ def _table_exists(db: sqlite3.Connection, table: str) -> bool:
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
         (table,),
     ).fetchone() is not None
+
+
+def _schema_sql(db: sqlite3.Connection, table: str) -> str:
+    row = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table,),
+    ).fetchone()
+    return str(row[0] or "") if row else ""
+
+
+def _foreign_keys(db: sqlite3.Connection, table: str) -> set[tuple[str, str, str, str]]:
+    return {
+        (str(row[3]), str(row[2]), str(row[4]), str(row[6]).upper())
+        for row in db.execute(f"PRAGMA foreign_key_list({table})")
+    }
+
+
+def _unique_keys(db: sqlite3.Connection, table: str) -> set[tuple[str, ...]]:
+    keys = set()
+    for row in db.execute(f"PRAGMA index_list({table})"):
+        if int(row[2]) == 1:
+            keys.add(
+                tuple(
+                    str(column[2])
+                    for column in db.execute(f"PRAGMA index_info({row[1]})")
+                )
+            )
+    return keys
+
+
+def _migration_table_errors(db: sqlite3.Connection, table: str) -> list[str]:
+    errors = []
+    missing_columns = _REQUIRED_COLUMNS[table] - _columns(db, table)
+    if missing_columns:
+        errors.append(f"missing columns: {', '.join(sorted(missing_columns))}")
+
+    compact_sql = re.sub(r'[\s"`\[\]]+', "", _schema_sql(db, table).lower())
+    missing_checks = {
+        check for check in _REQUIRED_CHECKS.get(table, set()) if check not in compact_sql
+    }
+    if missing_checks:
+        errors.append("missing required CHECK constraints")
+
+    missing_foreign_keys = _REQUIRED_FOREIGN_KEYS.get(table, set()) - _foreign_keys(db, table)
+    if missing_foreign_keys:
+        errors.append("missing required foreign keys")
+
+    missing_unique_keys = _REQUIRED_UNIQUE_KEYS.get(table, set()) - _unique_keys(db, table)
+    if missing_unique_keys:
+        errors.append("missing required unique keys")
+
+    id_info = next((row for row in db.execute(f"PRAGMA table_info({table})") if row[1] == "id"), None)
+    if id_info is None or int(id_info[5]) != 1:
+        errors.append("id is not the primary key")
+    return errors
+
+
+def _prepare_migration_tables(db: sqlite3.Connection) -> None:
+    empty_incomplete_tables = []
+    for table in _MIGRATION_TABLE_DDLS:
+        if not _table_exists(db, table):
+            continue
+        errors = _migration_table_errors(db, table)
+        if not errors:
+            continue
+        if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+            raise sqlite3.OperationalError(
+                f"migration-owned table {table} has incompatible schema: {'; '.join(errors)}"
+            )
+        empty_incomplete_tables.append(table)
+
+    for table in reversed(tuple(_MIGRATION_TABLE_DDLS)):
+        if table in empty_incomplete_tables:
+            db.execute(f"DROP TABLE {table}")
+
+    for ddl in _MIGRATION_TABLE_DDLS.values():
+        db.execute(ddl)
+
+
+def _validate_migration_tables(db: sqlite3.Connection) -> None:
+    for table in _MIGRATION_TABLE_DDLS:
+        errors = _migration_table_errors(db, table)
+        if errors:
+            raise sqlite3.OperationalError(
+                f"migration-owned table {table} has incompatible schema: {'; '.join(errors)}"
+            )
 
 
 def apply_migrations(db: sqlite3.Connection) -> None:
@@ -56,87 +272,7 @@ def apply_migrations(db: sqlite3.Connection) -> None:
 
 
 def _apply_version_one(db: sqlite3.Connection) -> None:
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT NOT NULL UNIQUE,
-            display_name TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            role TEXT NOT NULL CHECK (role IN ('admin', 'sales')),
-            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-            must_change_password INTEGER NOT NULL DEFAULT 1
-                CHECK (must_change_password IN (0, 1)),
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS search_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-            raw_query TEXT NOT NULL,
-            filters_json TEXT NOT NULL DEFAULT '{}',
-            unknown_text TEXT NOT NULL DEFAULT '',
-            result_count INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS crawl_sources (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            url TEXT NOT NULL,
-            source_type TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-            created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS crawl_failures (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            crawl_run_id INTEGER NOT NULL REFERENCES crawl_runs(id) ON DELETE CASCADE,
-            source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,
-            url TEXT NOT NULL,
-            error TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS login_attempts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT NOT NULL,
-            client_ip TEXT NOT NULL,
-            succeeded INTEGER NOT NULL DEFAULT 0 CHECK (succeeded IN (0, 1)),
-            attempted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS duplicate_candidates (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-            candidate_company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-            reason TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'open'
-                CHECK (status IN ('open', 'merged', 'dismissed')),
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            CHECK (company_id < candidate_company_id)
-        )
-        """
-    )
+    _prepare_migration_tables(db)
 
     if _table_exists(db, "activities"):
         _add_column(db, "activities", "user_id INTEGER REFERENCES users(id)")
@@ -144,6 +280,7 @@ def _apply_version_one(db: sqlite3.Connection) -> None:
         _add_column(db, "activities", "stage_to TEXT")
 
     if _table_exists(db, "companies"):
+        sales_stage_added = "sales_stage" not in _columns(db, "companies")
         _add_column(
             db,
             "companies",
@@ -171,18 +308,19 @@ def _apply_version_one(db: sqlite3.Connection) -> None:
             "companies",
             "duplicate_of_id INTEGER REFERENCES companies(id)",
         )
-        db.execute(
-            """
-            UPDATE companies SET sales_stage = CASE status
-              WHEN 'contacted' THEN 'contacted'
-              WHEN 'partnering' THEN 'interested'
-              WHEN 'deferred' THEN 'deferred'
-              WHEN 'do_not_contact' THEN 'deferred'
-              WHEN 'invalid' THEN 'invalid'
-              ELSE 'pending'
-            END
-            """
-        )
+        if sales_stage_added:
+            db.execute(
+                """
+                UPDATE companies SET sales_stage = CASE status
+                  WHEN 'contacted' THEN 'contacted'
+                  WHEN 'partnering' THEN 'interested'
+                  WHEN 'deferred' THEN 'deferred'
+                  WHEN 'do_not_contact' THEN 'deferred'
+                  WHEN 'invalid' THEN 'invalid'
+                  ELSE 'pending'
+                END
+                """
+            )
         db.execute(
             "UPDATE companies SET contact_blocked = 1 WHERE status = 'do_not_contact'"
         )
@@ -221,3 +359,5 @@ def _apply_version_one(db: sqlite3.Connection) -> None:
         db.execute(
             "CREATE INDEX IF NOT EXISTS idx_companies_assigned_user ON companies(assigned_user_id, sales_stage)"
         )
+
+    _validate_migration_tables(db)

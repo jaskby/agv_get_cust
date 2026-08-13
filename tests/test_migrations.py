@@ -20,6 +20,65 @@ CREATE TABLE companies (
 );
 """
 
+MALFORMED_NONEMPTY_TABLES = {
+    "users": (
+        """CREATE TABLE users (
+            id INTEGER PRIMARY KEY, username TEXT
+        )""",
+        "INSERT INTO users VALUES (1, 'legacy')",
+    ),
+    "search_history": (
+        """CREATE TABLE search_history (
+            id INTEGER PRIMARY KEY, user_id INTEGER, raw_query TEXT NOT NULL,
+            filters_json TEXT NOT NULL, unknown_text TEXT NOT NULL,
+            result_count INTEGER NOT NULL, created_at TEXT NOT NULL
+        )""",
+        """INSERT INTO search_history VALUES (
+            1, NULL, 'legacy query', '{}', '', 1, '2025-01-01'
+        )""",
+    ),
+    "crawl_sources": (
+        """CREATE TABLE crawl_sources (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL,
+            source_type TEXT NOT NULL, enabled INTEGER NOT NULL,
+            created_by_user_id INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        )""",
+        """INSERT INTO crawl_sources VALUES (
+            1, 'legacy source', 'https://example.com/', 'company_url', 1,
+            NULL, '2025-01-01', '2025-01-01'
+        )""",
+    ),
+    "crawl_failures": (
+        """CREATE TABLE crawl_failures (
+            id INTEGER PRIMARY KEY, crawl_run_id INTEGER NOT NULL, source_id INTEGER,
+            url TEXT NOT NULL, error TEXT NOT NULL, created_at TEXT NOT NULL
+        )""",
+        """INSERT INTO crawl_failures VALUES (
+            1, 99, NULL, 'https://example.com/', 'legacy error', '2025-01-01'
+        )""",
+    ),
+    "login_attempts": (
+        """CREATE TABLE login_attempts (
+            id INTEGER PRIMARY KEY, username TEXT NOT NULL, client_ip TEXT NOT NULL,
+            succeeded INTEGER NOT NULL, attempted_at TEXT NOT NULL
+        )""",
+        """INSERT INTO login_attempts VALUES (
+            1, 'legacy', '203.0.113.1', 0, '2025-01-01'
+        )""",
+    ),
+    "duplicate_candidates": (
+        """CREATE TABLE duplicate_candidates (
+            id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL,
+            candidate_company_id INTEGER NOT NULL, reason TEXT NOT NULL,
+            status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            UNIQUE(company_id, candidate_company_id)
+        )""",
+        """INSERT INTO duplicate_candidates VALUES (
+            1, 2, 1, 'legacy candidate', 'open', '2025-01-01', '2025-01-01'
+        )""",
+    ),
+}
+
 
 def test_legacy_do_not_contact_becomes_blocked_without_losing_company(tmp_path):
     db_path = tmp_path / "legacy.sqlite3"
@@ -188,15 +247,8 @@ def test_unversioned_partial_schema_can_resume_idempotently():
             LEGACY_COMPANIES_DDL
             + """
             CREATE TABLE users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE,
-                display_name TEXT NOT NULL,
-                password_hash TEXT NOT NULL,
-                role TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                must_change_password INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                id INTEGER PRIMARY KEY,
+                username TEXT
             );
             """
         )
@@ -205,3 +257,73 @@ def test_unversioned_partial_schema_can_resume_idempotently():
 
         assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
         assert "sales_stage" in {row[1] for row in db.execute("PRAGMA table_info(companies)")}
+        assert {
+            "id",
+            "username",
+            "display_name",
+            "password_hash",
+            "role",
+            "enabled",
+            "must_change_password",
+            "created_at",
+            "updated_at",
+        } == {row[1] for row in db.execute("PRAGMA table_info(users)")}
+
+
+@pytest.mark.parametrize("table_name", MALFORMED_NONEMPTY_TABLES)
+def test_nonempty_incomplete_migration_table_is_preserved_and_version_is_not_written(
+    tmp_path, table_name
+):
+    table_ddl, insert_sql = MALFORMED_NONEMPTY_TABLES[table_name]
+    db_path = tmp_path / f"malformed-{table_name}.sqlite3"
+    with sqlite3.connect(db_path) as db:
+        db.execute(table_ddl)
+        db.execute(insert_sql)
+        original_schema = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table_name,),
+        ).fetchone()[0]
+
+    with pytest.raises(sqlite3.OperationalError, match=table_name):
+        LeadRepository(db_path).initialize()
+
+    with sqlite3.connect(db_path) as db:
+        assert db.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0] == 1
+        assert db.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table_name,),
+        ).fetchone()[0] == original_schema
+        migration_table_exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        assert migration_table_exists is None or db.execute(
+            "SELECT COUNT(*) FROM schema_migrations"
+        ).fetchone()[0] == 0
+
+
+def test_existing_sales_stage_and_complete_migration_table_data_are_preserved(tmp_path):
+    db_path = tmp_path / "existing-sales-stage.sqlite3"
+    repo = LeadRepository(db_path)
+    company_id = repo.upsert_company(Company(name="人工阶段客户"))
+    with sqlite3.connect(db_path) as db:
+        db.execute(
+            """INSERT INTO users(
+                username, display_name, password_hash, role, enabled, must_change_password
+            ) VALUES ('existing-sales', '现有销售', 'hash', 'sales', 1, 0)"""
+        )
+        db.execute(
+            "UPDATE companies SET status = 'pending_review', sales_stage = 'won' WHERE id = ?",
+            (company_id,),
+        )
+        db.execute("DELETE FROM schema_migrations")
+
+    repo.initialize()
+
+    with sqlite3.connect(db_path) as db:
+        assert db.execute(
+            "SELECT sales_stage FROM companies WHERE id = ?", (company_id,)
+        ).fetchone()[0] == "won"
+        assert db.execute(
+            "SELECT display_name FROM users WHERE username = 'existing-sales'"
+        ).fetchone()[0] == "现有销售"
+        assert db.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]

@@ -109,3 +109,43 @@ def test_new_crawler_company_does_not_seed_sales_notes(tmp_path):
     )
 
     assert repo.get_company(company_id)["notes"] == ""
+
+
+@pytest.mark.parametrize(
+    ("legacy_status", "sales_stage"),
+    [
+        ("contacted", "contacted"),
+        ("partnering", "interested"),
+        ("deferred", "deferred"),
+        ("do_not_contact", "deferred"),
+        ("invalid", "invalid"),
+        ("pending_review", "pending"),
+        ("qualified", "pending"),
+        ("unknown", "pending"),
+    ],
+)
+def test_update_status_synchronizes_legacy_and_sales_stages(
+    tmp_path, legacy_status, sales_stage
+):
+    repo = LeadRepository(tmp_path / f"status-{legacy_status}.sqlite3")
+    company_id = repo.upsert_company(Company(name=f"{legacy_status} 客户"))
+
+    repo.update_status(company_id, legacy_status)
+
+    row = repo.get_company(company_id)
+    assert row["status"] == legacy_status
+    assert row["sales_stage"] == sales_stage
+
+
+def test_update_status_blocks_do_not_contact_without_implicitly_unblocking(tmp_path):
+    repo = LeadRepository(tmp_path / "contact-block.sqlite3")
+    company_id = repo.upsert_company(Company(name="禁止联系客户"))
+
+    repo.update_status(company_id, "do_not_contact")
+    blocked = repo.get_company(company_id)
+    assert blocked["contact_blocked"] == 1
+
+    repo.update_status(company_id, "contacted")
+    contacted = repo.get_company(company_id)
+    assert contacted["sales_stage"] == "contacted"
+    assert contacted["contact_blocked"] == 1

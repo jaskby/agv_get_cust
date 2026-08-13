@@ -211,7 +211,25 @@ class LeadRepository:
 
     def update_status(self, company_id: int, status: str) -> None:
         with self._connect() as db:
-            db.execute("UPDATE companies SET status=?, updated_at=? WHERE id=?", (status, utc_now(), company_id))
+            db.execute(
+                """UPDATE companies SET
+                    status = :status,
+                    sales_stage = CASE :status
+                        WHEN 'contacted' THEN 'contacted'
+                        WHEN 'partnering' THEN 'interested'
+                        WHEN 'deferred' THEN 'deferred'
+                        WHEN 'do_not_contact' THEN 'deferred'
+                        WHEN 'invalid' THEN 'invalid'
+                        ELSE 'pending'
+                    END,
+                    contact_blocked = CASE
+                        WHEN :status = 'do_not_contact' THEN 1
+                        ELSE contact_blocked
+                    END,
+                    updated_at = :updated_at
+                WHERE id = :company_id""",
+                {"status": status, "updated_at": utc_now(), "company_id": company_id},
+            )
 
     def update_notes(self, company_id: int, notes: str) -> None:
         with self._connect() as db:
