@@ -1,0 +1,12 @@
+from pathlib import Path
+import tomllib
+
+
+def test_web_templates_are_declared_as_package_data():
+    project_root = Path(__file__).parents[2]
+    with (project_root / "pyproject.toml").open("rb") as pyproject_file:
+        pyproject = tomllib.load(pyproject_file)
+
+    package_data = pyproject.get("tool", {}).get("setuptools", {}).get("package-data", {})
+
+    assert package_data.get("lead_agent.web") == ["templates/*.html"]

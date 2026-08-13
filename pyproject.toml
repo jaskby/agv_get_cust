@@ -36,3 +36,6 @@ pythonpath = ["."]
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+"lead_agent.web" = ["templates/*.html"]
