@@ -1,0 +1,12 @@
+# Replace these examples with public company or directory URLs you are allowed to access.
+seeds:
+  - name: 示例公开入口
+    url: https://example.com/
+    source_type: manual
+
+crawl:
+  max_depth: 1
+  max_pages_per_domain: 30
+  delay_seconds: 1.5
+  timeout_seconds: 15
+  max_response_bytes: 2000000

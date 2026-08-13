@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from .models import Activity, Company, Evidence, dataclass_dict, utc_now
+
+
+class LeadRepository:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    def initialize(self) -> None:
+        with self._connect() as db:
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS companies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    normalized_name TEXT NOT NULL,
+                    domain TEXT NOT NULL DEFAULT '',
+                    canonical_url TEXT NOT NULL DEFAULT '',
+                    province TEXT NOT NULL DEFAULT '',
+                    city TEXT NOT NULL DEFAULT '',
+                    region TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    public_phone TEXT NOT NULL DEFAULT '',
+                    public_email TEXT NOT NULL DEFAULT '',
+                    contact_form_url TEXT NOT NULL DEFAULT '',
+                    address TEXT NOT NULL DEFAULT '',
+                    score INTEGER NOT NULL DEFAULT 0,
+                    score_breakdown_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending_review',
+                    notes TEXT NOT NULL DEFAULT '',
+                    first_seen_at TEXT NOT NULL,
+                    last_crawled_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_domain
+                    ON companies(domain) WHERE domain <> '';
+                CREATE INDEX IF NOT EXISTS idx_companies_name_address
+                    ON companies(normalized_name, address);
+                CREATE INDEX IF NOT EXISTS idx_companies_filter
+                    ON companies(score, status, region);
+
+                CREATE TABLE IF NOT EXISTS company_tags (
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    tag TEXT NOT NULL,
+                    PRIMARY KEY(company_id, tag)
+                );
+                CREATE TABLE IF NOT EXISTS evidences (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    page_url TEXT NOT NULL,
+                    page_title TEXT NOT NULL DEFAULT '',
+                    evidence_type TEXT NOT NULL DEFAULT 'business',
+                    matched_terms_json TEXT NOT NULL DEFAULT '[]',
+                    excerpt TEXT NOT NULL DEFAULT '',
+                    collected_at TEXT NOT NULL,
+                    UNIQUE(company_id, page_url, evidence_type)
+                );
+                CREATE TABLE IF NOT EXISTS activities (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                    activity_type TEXT NOT NULL,
+                    result TEXT NOT NULL DEFAULT '',
+                    activity_at TEXT NOT NULL,
+                    next_action_at TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS crawl_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    pages_seen INTEGER NOT NULL DEFAULT 0,
+                    pages_saved INTEGER NOT NULL DEFAULT 0,
+                    pages_skipped INTEGER NOT NULL DEFAULT 0,
+                    failures INTEGER NOT NULL DEFAULT 0,
+                    message TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+
+    def upsert_company(self, company: Company) -> int:
+        self.initialize()
+        normalized_name = company.normalized_name or _normalize_name(company.name)
+        domain = company.domain or _domain(company.canonical_url)
+        with self._connect() as db:
+            row = None
+            if domain:
+                row = db.execute("SELECT * FROM companies WHERE domain = ?", (domain,)).fetchone()
+            if row is None:
+                row = db.execute(
+                    "SELECT * FROM companies WHERE normalized_name = ? AND address = ?",
+                    (normalized_name, company.address),
+                ).fetchone()
+            values = dataclass_dict(company)
+            values.update(normalized_name=normalized_name, domain=domain, score_breakdown_json=json.dumps(company.score_breakdown, ensure_ascii=False))
+            if row is None:
+                columns = ["name", "normalized_name", "domain", "canonical_url", "province", "city", "region", "description", "public_phone", "public_email", "contact_form_url", "address", "score", "score_breakdown_json", "status", "notes", "first_seen_at", "last_crawled_at", "updated_at"]
+                db.execute(
+                    f"INSERT INTO companies ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})",
+                    tuple(values.get(column, "") for column in columns),
+                )
+                return int(db.execute("SELECT last_insert_rowid()").fetchone()[0])
+
+            company_id = int(row["id"])
+            merged = {key: (values[key] if values.get(key) not in (None, "", 0, {}) else row[key]) for key in values if key in row.keys()}
+            merged["updated_at"] = utc_now()
+            merged["score_breakdown_json"] = values["score_breakdown_json"] if company.score_breakdown else row["score_breakdown_json"]
+            db.execute(
+                """UPDATE companies SET name=:name, normalized_name=:normalized_name, domain=:domain,
+                canonical_url=:canonical_url, province=:province, city=:city, region=:region,
+                description=:description, public_phone=:public_phone, public_email=:public_email,
+                contact_form_url=:contact_form_url, address=:address, score=:score,
+                score_breakdown_json=:score_breakdown_json, status=:status, notes=:notes,
+                last_crawled_at=:last_crawled_at, updated_at=:updated_at WHERE id=:id""",
+                {**merged, "id": company_id},
+            )
+            return company_id
+
+    def add_tags(self, company_id: int, tags: set[str]) -> None:
+        with self._connect() as db:
+            db.executemany("INSERT OR IGNORE INTO company_tags(company_id, tag) VALUES (?, ?)", [(company_id, tag) for tag in sorted(tags)])
+
+    def get_tags(self, company_id: int) -> list[str]:
+        with self._connect() as db:
+            return [row[0] for row in db.execute("SELECT tag FROM company_tags WHERE company_id=? ORDER BY tag", (company_id,))]
+
+    def add_evidence(self, evidence: Evidence) -> None:
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO evidences(company_id,page_url,page_title,evidence_type,matched_terms_json,excerpt,collected_at)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(company_id,page_url,evidence_type) DO UPDATE SET
+                page_title=excluded.page_title, matched_terms_json=excluded.matched_terms_json,
+                excerpt=excluded.excerpt, collected_at=excluded.collected_at""",
+                (int(evidence.company_key), evidence.page_url, evidence.page_title, evidence.evidence_type, json.dumps(evidence.matched_terms, ensure_ascii=False), evidence.excerpt, evidence.collected_at),
+            )
+
+    def list_evidence(self, company_id: int) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM evidences WHERE company_id=? ORDER BY collected_at DESC", (company_id,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def add_activity(self, activity: Activity) -> None:
+        with self._connect() as db:
+            db.execute("INSERT INTO activities(company_id,activity_type,result,activity_at,next_action_at,notes) VALUES(?,?,?,?,?,?)", (int(activity.company_key), activity.activity_type, activity.result, activity.activity_at, activity.next_action_at, activity.notes))
+
+    def list_activities(self, company_id: int) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM activities WHERE company_id=? ORDER BY activity_at DESC", (company_id,)).fetchall()]
+
+    def get_company(self, company_id: int) -> dict[str, Any]:
+        self.initialize()
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM companies WHERE id=?", (company_id,)).fetchone()
+            if row is None:
+                raise KeyError(company_id)
+            result = dict(row)
+            result["score_breakdown"] = json.loads(result.pop("score_breakdown_json") or "{}")
+            result["tags"] = self.get_tags(company_id)
+            return result
+
+    def list_companies(self, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        self.initialize()
+        filters = filters or {}
+        clauses, params = [], []
+        if filters.get("min_score") is not None:
+            clauses.append("score >= ?"); params.append(int(filters["min_score"]))
+        if filters.get("status"):
+            clauses.append("status = ?"); params.append(filters["status"])
+        if filters.get("region"):
+            clauses.append("region = ?"); params.append(filters["region"])
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with self._connect() as db:
+            return [dict(row) for row in db.execute(f"SELECT * FROM companies{where} ORDER BY score DESC, updated_at DESC", params).fetchall()]
+
+    def update_status(self, company_id: int, status: str) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE companies SET status=?, updated_at=? WHERE id=?", (status, utc_now(), company_id))
+
+    def update_notes(self, company_id: int, notes: str) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE companies SET notes=?, updated_at=? WHERE id=?", (notes, utc_now(), company_id))
+
+    def record_crawl_run(self, values: dict[str, Any]) -> int:
+        with self._connect() as db:
+            columns = ["started_at", "finished_at", "status", "pages_seen", "pages_saved", "pages_skipped", "failures", "message"]
+            data = {column: values.get(column, "") for column in columns}
+            db.execute(f"INSERT INTO crawl_runs ({','.join(columns)}) VALUES ({','.join(':'+column for column in columns)})", data)
+            return int(db.execute("SELECT last_insert_rowid()").fetchone()[0])
+
+    def export_rows(self) -> list[dict[str, Any]]:
+        rows = self.list_companies()
+        for row in rows:
+            row["tags"] = ", ".join(self.get_tags(row["id"]))
+            row["source_urls"] = "\n".join(item["page_url"] for item in self.list_evidence(row["id"]))
+            row["data_use_note"] = "信息来自公开企业页面，需要人工核验，不代表对方已同意营销联系。"
+        return rows
+
+
+def _normalize_name(name: str) -> str:
+    return "".join(name.lower().split()).replace("（", "(").replace("）", ")")
+
+
+def _domain(url: str) -> str:
+    from urllib.parse import urlparse
+    return (urlparse(url).hostname or "").lower().removeprefix("www.")
