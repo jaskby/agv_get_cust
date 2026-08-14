@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from threading import Lock, Thread
@@ -26,7 +27,7 @@ class CrawlManager:
     def __init__(
         self,
         repository: LeadRepository,
-        runner: Callable[[list[SeedSource], int], Any] | None = None,
+        runner: Callable[..., Any] | None = None,
         url_validator: Callable[[str], str] = validate_public_seed_url,
     ) -> None:
         self.repository = repository
@@ -146,7 +147,12 @@ class CrawlManager:
     def _run_worker(self, run_id: int, queued: list[_QueuedSeed]) -> None:
         try:
             try:
-                result = self._runner([item.seed for item in queued], run_id)
+                result = _invoke_runner(
+                    self._runner,
+                    [item.seed for item in queued],
+                    run_id,
+                    lambda update: self._persist_progress(run_id, update),
+                )
                 counts, failures = _runner_result(result, queued)
             except Exception as exc:
                 counts = (0, 0, 0)
@@ -192,9 +198,42 @@ class CrawlManager:
         self,
         seeds: list[SeedSource],
         run_id: int,
+        progress_callback: Callable[[Any], None],
     ) -> Any:
         del run_id
-        return LeadAgent(repository=self.repository).run("", seeds)
+        return LeadAgent(repository=self.repository).run(
+            "",
+            seeds,
+            progress_callback=progress_callback,
+        )
+
+    def _persist_progress(self, run_id: int, update: Any) -> None:
+        self.repository.update_crawl_run_progress(
+            run_id,
+            _count_value(update, "pages_seen", "crawled_pages"),
+            _count_value(
+                update,
+                "pages_saved",
+                "companies_saved",
+                "saved_companies",
+            ),
+            _count_value(update, "pages_skipped", "skipped_urls"),
+            _count_value(update, "failures"),
+            str(_result_value(update, "message", "") or ""),
+        )
+
+
+def _invoke_runner(
+    runner: Callable[..., Any],
+    seeds: list[SeedSource],
+    run_id: int,
+    progress_callback: Callable[[Any], None],
+) -> Any:
+    try:
+        inspect.signature(runner).bind(seeds, run_id, progress_callback)
+    except (TypeError, ValueError):
+        return runner(seeds, run_id)
+    return runner(seeds, run_id, progress_callback)
 
 
 def _runner_result(

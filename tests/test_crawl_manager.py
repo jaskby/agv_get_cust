@@ -4,7 +4,9 @@ from threading import Event
 import pytest
 
 from lead_agent.crawl_manager import CrawlAlreadyRunning, CrawlManager
+from lead_agent.config import CrawlConfig, SeedSource
 from lead_agent.repository import LeadRepository
+from lead_agent.service import LeadAgent
 
 
 def _public_url(url: str) -> str:
@@ -87,6 +89,83 @@ def test_runner_counts_and_individual_failures_are_persisted(tmp_path):
     assert failure["source_id"] == source_id
     assert failure["url"] == "https://public.example/contact"
     assert failure["error"] == "timeout"
+
+
+def test_running_counts_are_persisted_before_the_runner_finishes(tmp_path):
+    repo = LeadRepository(tmp_path / "progress.sqlite3")
+    admin_id = repo.create_user("admin", "管理员", "hash", "admin", True, False)
+    source_id = repo.create_crawl_source(
+        "入口",
+        "https://public.example/",
+        "company_url",
+        admin_id,
+    )
+    progress_reported, release = Event(), Event()
+
+    def runner(seeds, run_id, progress):
+        progress(
+            {
+                "pages_seen": 2,
+                "companies_saved": 1,
+                "skipped_urls": 3,
+                "failures": 1,
+                "message": "正在采集",
+            }
+        )
+        progress_reported.set()
+        assert release.wait(timeout=2)
+        return {
+            "pages_seen": 4,
+            "companies_saved": 2,
+            "skipped_urls": 3,
+            "failures": [
+                {
+                    "source_id": source_id,
+                    "url": "https://public.example/contact",
+                    "error": "timeout",
+                }
+            ],
+        }
+
+    manager = CrawlManager(repo, runner=runner, url_validator=_public_url)
+    run_id = manager.start([source_id], requested_by_user_id=admin_id)
+    assert progress_reported.wait(timeout=1)
+
+    running = repo.get_crawl_run(run_id)
+    assert running["status"] == "running"
+    assert (
+        running["pages_seen"],
+        running["pages_saved"],
+        running["pages_skipped"],
+        running["failures"],
+        running["message"],
+    ) == (2, 1, 3, 1, "正在采集")
+
+    release.set()
+    manager.wait(run_id, timeout=2)
+    finished = repo.get_crawl_run(run_id)
+    assert finished["status"] == "partial"
+    assert (finished["pages_seen"], finished["pages_saved"]) == (4, 2)
+
+
+def test_lead_agent_reports_crawl_and_save_progress_to_production_callback(
+    tmp_path,
+):
+    repo = LeadRepository(tmp_path / "agent-progress.sqlite3")
+    updates = []
+
+    report = LeadAgent(repository=repo).run(
+        "",
+        [SeedSource("https://93.184.216.34/", "公开企业", "company_url")],
+        crawl_config=CrawlConfig(max_depth=0, delay_seconds=0),
+        fetcher=lambda url, config: "<html><body>公开企业介绍</body></html>",
+        progress_callback=updates.append,
+        url_validator=_public_url,
+    )
+
+    assert report.crawled_pages == 1
+    assert any(update["pages_seen"] == 1 for update in updates)
+    assert updates[-1]["companies_saved"] == 1
 
 
 def test_retry_failures_creates_a_new_run_for_only_revalidated_failed_urls(tmp_path):
@@ -177,10 +256,18 @@ def test_production_runner_uses_lead_agent_and_persists_report(monkeypatch, tmp_
     )
     captured = {}
 
-    def fake_run(agent, query_text, seeds, crawl_config=None, fetcher=None):
+    def fake_run(
+        agent,
+        query_text,
+        seeds,
+        crawl_config=None,
+        fetcher=None,
+        progress_callback=None,
+    ):
         captured["repository"] = agent.repository
         captured["query_text"] = query_text
         captured["seeds"] = seeds
+        captured["progress_callback"] = progress_callback
         return SimpleNamespace(
             crawled_pages=5,
             saved_companies=2,
@@ -197,6 +284,7 @@ def test_production_runner_uses_lead_agent_and_persists_report(monkeypatch, tmp_
     assert captured["repository"] is repo
     assert captured["query_text"] == ""
     assert [seed.url for seed in captured["seeds"]] == ["https://public.example/"]
+    assert callable(captured["progress_callback"])
     run = repo.get_crawl_run(run_id)
     assert run["status"] == "partial"
     assert (run["pages_seen"], run["pages_saved"], run["pages_skipped"]) == (

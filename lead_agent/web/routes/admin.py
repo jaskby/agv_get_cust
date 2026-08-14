@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import secrets
-import sqlite3
 import string
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -10,6 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ...crawl_manager import CrawlAlreadyRunning
 from ...policy import validate_public_seed_url
+from ...repository import UserConflictError
 from ..dependencies import csrf_token, require_admin, validate_csrf
 
 
@@ -168,10 +168,6 @@ def create_sales_user(
     repository = request.app.state.repository
     if not username or not display_name:
         return _users_response(request, user, "请填写用户名和显示名称", 400)
-    if repository.get_user_by_username(username) is not None:
-        return _users_response(request, user, "用户名已存在", 400)
-    if repository.get_user_by_display_name(display_name) is not None:
-        return _users_response(request, user, "显示名称已存在", 400)
     temporary_password = _temporary_password()
     password_hash = request.app.state.auth_service.password_hasher.hash(
         temporary_password
@@ -185,8 +181,8 @@ def create_sales_user(
             True,
             True,
         )
-    except sqlite3.IntegrityError:
-        return _users_response(request, user, "用户名已存在", 400)
+    except UserConflictError as exc:
+        return _users_response(request, user, str(exc), 400)
     return _users_response(
         request,
         user,

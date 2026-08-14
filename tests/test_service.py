@@ -9,11 +9,27 @@ from lead_agent.repository import LeadRepository
 from lead_agent.service import LeadAgent
 
 
+def _fixture_url(url):
+    return url
+
+
 def test_agent_crawls_saves_scores_and_searches_without_duplicates(tmp_path, sample_html):
     agent = LeadAgent(tmp_path / "leads.sqlite3")
     seeds = [SeedSource("https://integrator.example/", "fixture")]
-    first = agent.run("全国 WMS WCS 立体库，70 分以上", seeds, CrawlConfig(max_depth=0, delay_seconds=0), fetcher=lambda url, config: sample_html)
-    second = agent.run("全国 WMS WCS 立体库", seeds, CrawlConfig(max_depth=0, delay_seconds=0), fetcher=lambda url, config: sample_html)
+    first = agent.run(
+        "全国 WMS WCS 立体库，70 分以上",
+        seeds,
+        CrawlConfig(max_depth=0, delay_seconds=0),
+        fetcher=lambda url, config: sample_html,
+        url_validator=_fixture_url,
+    )
+    second = agent.run(
+        "全国 WMS WCS 立体库",
+        seeds,
+        CrawlConfig(max_depth=0, delay_seconds=0),
+        fetcher=lambda url, config: sample_html,
+        url_validator=_fixture_url,
+    )
     assert first.saved_companies == 1
     assert second.saved_companies == 1
     assert len(agent.repository.list_companies()) == 1
@@ -293,6 +309,7 @@ def test_infer_location_and_crawl_populate_province_and_city(tmp_path, sample_ht
         [SeedSource("https://location.example/", "苏州集成商", "company_url")],
         CrawlConfig(max_depth=0, delay_seconds=0),
         fetcher=lambda url, config: localized_html,
+        url_validator=_fixture_url,
     )
 
     rows = agent.search("江苏苏州AGV")
@@ -321,7 +338,13 @@ def test_recrawl_does_not_overwrite_existing_location(tmp_path, sample_html):
     ]
     config = CrawlConfig(max_depth=0, delay_seconds=0)
 
-    agent.run("全国 AGV", seeds, config, fetcher=lambda url, config: first_html)
+    agent.run(
+        "全国 AGV",
+        seeds,
+        config,
+        fetcher=lambda url, config: first_html,
+        url_validator=_fixture_url,
+    )
     company_id = agent.repository.list_companies()[0]["id"]
     first_company = agent.repository.get_company(company_id)
     assert (
@@ -330,7 +353,13 @@ def test_recrawl_does_not_overwrite_existing_location(tmp_path, sample_html):
         first_company["region"],
     ) == ("江苏", "苏州", "华东")
 
-    agent.run("全国 AGV", seeds, config, fetcher=lambda url, config: later_html)
+    agent.run(
+        "全国 AGV",
+        seeds,
+        config,
+        fetcher=lambda url, config: later_html,
+        url_validator=_fixture_url,
+    )
 
     company = agent.repository.get_company(company_id)
     assert (company["province"], company["city"], company["region"]) == (

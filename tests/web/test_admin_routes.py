@@ -1,4 +1,6 @@
 import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from fastapi.testclient import TestClient
 import pytest
@@ -151,6 +153,24 @@ def test_admin_crawl_routes_start_show_details_and_retry_failures(
     manager.wait(retry_run_id, timeout=2)
 
 
+def test_running_crawl_detail_exposes_htmx_polling_without_loading_the_asset(
+    authenticated_admin_client,
+):
+    client = authenticated_admin_client
+    repo = client.app.state.repository
+    admin_id = int(repo.get_user_by_username("admin")["id"])
+    run_id = repo.create_crawl_run(admin_id, [])
+
+    detail = client.get(f"/admin/crawls/{run_id}")
+
+    assert detail.status_code == 200
+    assert 'id="crawl-run-detail"' in detail.text
+    assert f'hx-get="/admin/crawls/{run_id}"' in detail.text
+    assert 'hx-trigger="every 2s"' in detail.text
+    assert 'hx-select="#crawl-run-detail"' in detail.text
+    assert "htmx.min.js" not in detail.text
+
+
 def test_sales_user_creation_and_reset_show_temporary_password_once(
     authenticated_admin_client,
     caplog,
@@ -224,8 +244,44 @@ def test_sales_user_requires_unique_username_and_display_name(
         },
     )
     assert duplicate_username.status_code == 400
+    assert "用户名已存在" in duplicate_username.text
     assert duplicate_display.status_code == 400
+    assert "显示名称已存在" in duplicate_display.text
     assert len(client.app.state.repository.list_users()) == 2
+
+
+def test_repository_atomically_rejects_concurrent_duplicate_display_names(
+    tmp_path,
+):
+    repo = LeadRepository(tmp_path / "concurrent-display-name.sqlite3")
+    start = Barrier(2)
+
+    def create_sales_user(index):
+        start.wait()
+        try:
+            user_id = repo.create_user(
+                f"sales-{index}",
+                "同一销售",
+                "hash",
+                "sales",
+                True,
+                True,
+            )
+        except ValueError as exc:
+            return "conflict", str(exc)
+        return "created", user_id
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(executor.map(create_sales_user, range(2)))
+
+    assert [outcome[0] for outcome in outcomes].count("created") == 1
+    assert [outcome[0] for outcome in outcomes].count("conflict") == 1
+    assert next(
+        outcome[1] for outcome in outcomes if outcome[0] == "conflict"
+    ) == "显示名称已存在"
+    assert sum(
+        user["display_name"] == "同一销售" for user in repo.list_users()
+    ) == 1
 
 
 def test_admin_can_toggle_sales_user_and_missing_csrf_is_rejected(

@@ -16,6 +16,10 @@ class ActiveCrawlRunError(RuntimeError):
     """Raised when persistence already contains an active crawl run."""
 
 
+class UserConflictError(ValueError):
+    """Raised when a username or display name is already assigned."""
+
+
 class LeadRepository:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -408,8 +412,9 @@ class LeadRepository:
         enabled: bool = True,
         must_change_password: bool = True,
     ) -> int:
-        self.initialize()
-        with self._connect() as db:
+        with self.transaction() as db:
+            if role == "sales":
+                self._assert_user_identity_available(db, username, display_name)
             cursor = db.execute(
                 """INSERT INTO users(
                     username, display_name, password_hash, role, enabled,
@@ -436,14 +441,20 @@ class LeadRepository:
         enabled: bool = True,
         must_change_password: bool = True,
     ) -> int:
-        self.initialize()
-        with self._connect() as db:
-            db.execute(
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT id FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+            if row is not None:
+                return int(row["id"])
+            if role == "sales":
+                self._assert_user_identity_available(db, username, display_name)
+            cursor = db.execute(
                 """INSERT INTO users(
                     username, display_name, password_hash, role, enabled,
                     must_change_password, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(username) DO NOTHING""",
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (
                     username,
                     display_name,
@@ -454,13 +465,24 @@ class LeadRepository:
                     utc_now(),
                 ),
             )
-            row = db.execute(
-                "SELECT id FROM users WHERE username = ?",
-                (username,),
-            ).fetchone()
-            if row is None:
-                raise sqlite3.IntegrityError("user insert did not produce a row")
-            return int(row[0])
+            return int(cursor.lastrowid)
+
+    def _assert_user_identity_available(
+        self,
+        db: sqlite3.Connection,
+        username: str,
+        display_name: str,
+    ) -> None:
+        if db.execute(
+            "SELECT 1 FROM users WHERE username = ? LIMIT 1",
+            (username,),
+        ).fetchone() is not None:
+            raise UserConflictError("用户名已存在")
+        if db.execute(
+            "SELECT 1 FROM users WHERE display_name = ? LIMIT 1",
+            (display_name,),
+        ).fetchone() is not None:
+            raise UserConflictError("显示名称已存在")
 
     def get_user(self, user_id: int) -> dict[str, Any] | None:
         self.initialize()
@@ -888,6 +910,37 @@ class LeadRepository:
             )
             if cursor.rowcount != 1:
                 raise KeyError(run_id)
+
+    def update_crawl_run_progress(
+        self,
+        run_id: int,
+        pages_seen: int,
+        pages_saved: int,
+        pages_skipped: int,
+        failures: int,
+        message: str = "",
+    ) -> bool:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """UPDATE crawl_runs SET
+                    pages_seen = MAX(pages_seen, ?),
+                    pages_saved = MAX(pages_saved, ?),
+                    pages_skipped = MAX(pages_skipped, ?),
+                    failures = MAX(failures, ?),
+                    message = CASE WHEN ? <> '' THEN ? ELSE message END
+                WHERE id = ? AND status = 'running'""",
+                (
+                    max(0, int(pages_seen)),
+                    max(0, int(pages_saved)),
+                    max(0, int(pages_skipped)),
+                    max(0, int(failures)),
+                    message,
+                    message,
+                    run_id,
+                ),
+            )
+            return cursor.rowcount == 1
 
     def get_crawl_run(self, run_id: int) -> dict[str, Any]:
         self.initialize()

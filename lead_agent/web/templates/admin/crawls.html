@@ -21,7 +21,16 @@
   </section>
 
   {% if selected_run %}
-    <section aria-labelledby="crawl-detail-title">
+    <section
+      id="crawl-run-detail"
+      aria-labelledby="crawl-detail-title"
+      {% if selected_run.status == "running" %}
+        hx-get="/admin/crawls/{{ selected_run.id }}"
+        hx-trigger="every 2s"
+        hx-select="#crawl-run-detail"
+        hx-swap="outerHTML"
+      {% endif %}
+    >
       <h2 id="crawl-detail-title">运行 #{{ selected_run.id }}</h2>
       <p>状态：{{ selected_run.status }}</p>
       <p>页面 {{ selected_run.pages_seen }} · 保存 {{ selected_run.pages_saved }} · 跳过 {{ selected_run.pages_skipped }} · 失败 {{ selected_run.failures }}</p>

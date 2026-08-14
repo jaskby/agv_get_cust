@@ -41,10 +41,35 @@ class LeadAgent:
         self.repository = LeadRepository(db_path)
         self.repository.initialize()
 
-    def run(self, query_text: str, seed_sources: list[SeedSource], crawl_config: CrawlConfig | None = None, fetcher=None) -> AgentReport:
+    def run(
+        self,
+        query_text: str,
+        seed_sources: list[SeedSource],
+        crawl_config: CrawlConfig | None = None,
+        fetcher=None,
+        progress_callback=None,
+        url_validator=None,
+    ) -> AgentReport:
         query = parse_query(query_text)
-        result: CrawlResult = PublicSiteCrawler(crawl_config or CrawlConfig()).crawl(seed_sources, fetcher=fetcher)
         saved_keys: set[int] = set()
+
+        def report_progress(crawl_progress: dict[str, int]) -> None:
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        **crawl_progress,
+                        "companies_saved": len(saved_keys),
+                    }
+                )
+
+        result: CrawlResult = PublicSiteCrawler(
+            crawl_config or CrawlConfig(),
+            url_validator=url_validator,
+        ).crawl(
+            seed_sources,
+            fetcher=fetcher,
+            progress_callback=report_progress,
+        )
         for page in result.pages:
             company = Company(
                 name=page.company_name or urlparse(page.url).hostname or page.url,
@@ -65,6 +90,13 @@ class LeadAgent:
             for evidence in page.evidences:
                 evidence.company_key = str(key)
                 self.repository.add_evidence(evidence)
+            report_progress(
+                {
+                    "pages_seen": len(result.pages),
+                    "pages_skipped": len(result.skipped_urls),
+                    "failures": len(result.failures),
+                }
+            )
         matches = self.search(query_text)
         return AgentReport(
             query=query,
