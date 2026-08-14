@@ -38,4 +38,8 @@ pythonpath = ["."]
 where = ["."]
 
 [tool.setuptools.package-data]
-"lead_agent.web" = ["templates/*.html", "templates/errors/*.html"]
+"lead_agent.web" = [
+  "templates/*.html",
+  "templates/errors/*.html",
+  "templates/partials/*.html",
+]

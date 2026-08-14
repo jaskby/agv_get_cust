@@ -3,14 +3,18 @@ from __future__ import annotations
 import csv
 import zipfile
 from pathlib import Path
+from unicodedata import category
 from xml.sax.saxutils import escape
 
 
 EXPORT_COLUMNS = [
     "name", "canonical_url", "region", "province", "city", "tags", "description",
     "public_phone", "public_email", "contact_form_url", "score", "score_breakdown_json",
-    "status", "notes", "source_urls", "last_crawled_at", "data_use_note",
+    "verification_status", "sales_stage", "assigned_user", "last_contact_at",
+    "next_action_at", "notes", "source_urls", "last_crawled_at", "data_use_note",
 ]
+
+DATA_USE_NOTE = "信息来自公开企业页面，需要人工核验，不代表对方已同意营销联系。"
 
 
 def export_csv(rows: list[dict], path: str | Path) -> Path:
@@ -74,4 +78,23 @@ def _prepare_row(row: dict) -> dict:
     for source, target in aliases.items():
         if not prepared.get(target) and prepared.get(source):
             prepared[target] = prepared[source]
-    return prepared
+    return {
+        column: _spreadsheet_safe(
+            prepared.get(column, DATA_USE_NOTE if column == "data_use_note" else "")
+        )
+        for column in EXPORT_COLUMNS
+    }
+
+
+def _spreadsheet_safe(value: object) -> object:
+    if not isinstance(value, str) or not value:
+        return value
+    first = value[0]
+    cleaned = "".join(
+        character
+        for character in value
+        if character in "\t\r\n" or category(character) != "Cc"
+    )
+    if first in "=+-@" or category(first) in {"Cc", "Cf"}:
+        return f"'{cleaned}"
+    return cleaned

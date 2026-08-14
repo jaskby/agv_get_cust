@@ -1,0 +1,44 @@
+<section id="company-results" class="company-results" aria-labelledby="company-results-title" aria-live="polite">
+  <header class="company-results__header">
+    <h2 id="company-results-title">路线结果</h2>
+    <p>共 {{ companies|length }} 家，按行业偏好、评分和数据更新时间排序。</p>
+  </header>
+
+  {% if q %}
+    <div class="query-readback" aria-label="指令识别结果">
+      <h3>已识别条件</h3>
+      <ul class="filter-list">
+        {% if filters.nationwide %}<li>全国</li>{% endif %}
+        {% for tag in filters.required_tags %}<li>{{ tag }}</li>{% endfor %}
+        {% for industry in filters.preferred_industries %}<li>{{ industry }}优先</li>{% endfor %}
+        {% for region in filters.regions %}<li>{{ region }}</li>{% endfor %}
+        {% for province in filters.provinces %}<li>{{ province }}</li>{% endfor %}
+        {% for city in filters.cities %}<li>{{ city }}</li>{% endfor %}
+        {% if filters.min_score %}<li>{{ filters.min_score }} 分以上</li>{% endif %}
+      </ul>
+      {% if query.unknown_text %}
+        <p class="query-readback__unknown"><strong>未识别内容：</strong>{{ query.unknown_text }}。请人工核对结果，或换成地区、能力、行业、评分等条件。</p>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {% if companies %}
+    <ol class="company-results__list">
+      {% for company in companies %}
+        <li class="company-card">
+          <article>
+            <h3><a href="/companies/{{ company.id }}">{{ company.name }}</a></h3>
+            <p>{{ company.region }}{% if company.city %} · {{ company.city }}{% endif %} · {{ company.score }} 分</p>
+            {% if company.tags %}<p>能力标签：{{ company.tags|join("、") }}</p>{% endif %}
+            {% if company.description %}<p>{{ company.description }}</p>{% endif %}
+          </article>
+        </li>
+      {% endfor %}
+    </ol>
+  {% else %}
+    <div class="empty-state">
+      <h3>这条路线暂时没有客户</h3>
+      <p>条件可能过严。试着降低评分、减少能力标签，或把地区放宽到全国。</p>
+    </div>
+  {% endif %}
+</section>

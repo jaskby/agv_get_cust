@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block title %}销售工作台 · 叉路{% endblock %}
+
+{% block content %}
+  <header class="dispatch-header">
+    <p class="dispatch-header__eyebrow">销售调度台</p>
+    <h1>今天想找什么客户</h1>
+    <p>说出区域、能力和评分要求，发出今天的找客指令。</p>
+  </header>
+
+  <section class="dispatch-command" aria-labelledby="dispatch-command-title">
+    <h2 id="dispatch-command-title">发车指令</h2>
+    <form class="company-search" method="get" action="/companies/search">
+      <label for="dashboard-query">客户条件</label>
+      <input id="dashboard-query" name="q" type="search" placeholder="例如：全国 AGV，70 分以上" required>
+      <button type="submit">开始找客户</button>
+    </form>
+  </section>
+
+  <section class="followup-route" aria-labelledby="today-followups-title">
+    <h2 id="today-followups-title">今日待跟进</h2>
+    {% if due_followups %}
+      <ol class="followup-route__list">
+        {% for company in due_followups %}
+          <li><a href="/companies/{{ company.id }}">{{ company.name }}</a></li>
+        {% endfor %}
+      </ol>
+    {% else %}
+      <p class="empty-state">今天没有到期任务。先发一条找客指令，安排下一段路线。</p>
+    {% endif %}
+  </section>
+{% endblock %}

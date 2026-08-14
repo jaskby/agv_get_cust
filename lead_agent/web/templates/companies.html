@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+
+{% block title %}客户路线 · 叉路{% endblock %}
+
+{% block content %}
+  <header class="route-header">
+    <p class="route-header__eyebrow">客户路线</p>
+    <h1>客户路线</h1>
+    <p>调整发车指令，找到值得安全联系的下一站。</p>
+  </header>
+
+  <section class="dispatch-command" aria-labelledby="company-search-title">
+    <h2 id="company-search-title">发车指令</h2>
+    <form class="company-search" method="get" action="/companies/search" hx-get="/companies/search" hx-target="#company-results">
+      <label for="company-query">客户条件</label>
+      <input id="company-query" name="q" type="search" value="{{ q }}" placeholder="例如：华东 AGV，70 分以上">
+      <button type="submit">更新路线</button>
+    </form>
+  </section>
+
+  {% include "partials/company_results.html" %}
+{% endblock %}

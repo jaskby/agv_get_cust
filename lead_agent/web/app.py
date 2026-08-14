@@ -12,8 +12,9 @@ from starlette.middleware.sessions import SessionMiddleware
 from ..auth import AuthService
 from ..repository import LeadRepository
 from .config import WebSettings, load_settings
-from .dependencies import csrf_token, require_admin, require_user
+from .dependencies import csrf_token, require_admin
 from .routes.auth import router as auth_router
+from .routes.sales import router as sales_router
 
 
 def create_app(settings: WebSettings | None = None) -> FastAPI:
@@ -45,6 +46,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         max_age=60 * 60 * 12,
     )
     app.include_router(auth_router)
+    app.include_router(sales_router)
 
     @app.exception_handler(403)
     def forbidden(request: Request, exc: HTTPException) -> Response:
@@ -58,11 +60,6 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
-
-    @app.get("/app", response_class=HTMLResponse)
-    def sales_app(request: Request) -> HTMLResponse:
-        user = require_user(request)
-        return _placeholder_page("销售工作台", user["display_name"], csrf_token(request))
 
     @app.get("/admin/users", response_class=HTMLResponse)
     def admin_users(request: Request) -> HTMLResponse:

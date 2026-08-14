@@ -12,3 +12,4 @@ def test_web_templates_are_declared_as_package_data():
     patterns = package_data.get("lead_agent.web", [])
     assert "templates/*.html" in patterns
     assert "templates/errors/*.html" in patterns
+    assert "templates/partials/*.html" in patterns

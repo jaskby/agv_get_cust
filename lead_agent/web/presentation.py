@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+_PHONE_SEPARATOR = re.compile(r"[,，/;；\r\n]+")
+_PHONE_FORMATTING = re.compile(r"[\s()（）\-]+")
+
+
+def normalize_public_phone(value: object) -> str:
+    """Return a conservative dialable value for one public phone number."""
+    raw = "" if value is None else str(value).strip()
+    if not raw:
+        return ""
+    first = _PHONE_SEPARATOR.split(raw, maxsplit=1)[0].strip()
+    normalized = _PHONE_FORMATTING.sub("", first)
+    if normalized.startswith("+"):
+        if not re.fullmatch(r"\+\d+", normalized):
+            return ""
+        digits = normalized[1:]
+        return normalized if len(digits) >= 7 else ""
+    if not normalized.isdigit() or len(normalized) < 7:
+        return ""
+    if normalized.startswith("0"):
+        return f"+86{normalized[1:]}"
+    if len(normalized) == 11:
+        return f"+86{normalized}"
+    return normalized
+
+
+def format_local_datetime(value: object) -> str:
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return "—"
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=SHANGHAI)
+    return parsed.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M")

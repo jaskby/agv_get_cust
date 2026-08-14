@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -672,12 +672,54 @@ class LeadRepository:
             db.execute(f"INSERT INTO crawl_runs ({','.join(columns)}) VALUES ({','.join(':'+column for column in columns)})", data)
             return int(db.execute("SELECT last_insert_rowid()").fetchone()[0])
 
-    def export_rows(self) -> list[dict[str, Any]]:
-        rows = self.list_companies()
+    def export_rows(
+        self,
+        filters: Mapping[str, Any] | None = None,
+        include_blocked: bool = False,
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        filters = filters or {}
+        company_ids = _company_ids(filters.get("company_ids"))
+        if "company_ids" in filters and not company_ids:
+            return []
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_blocked:
+            clauses.append("companies.contact_blocked = 0")
+        if company_ids:
+            clauses.append(
+                f"companies.id IN ({','.join('?' for _ in company_ids)})"
+            )
+            params.extend(company_ids)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as db:
+            rows = [
+                dict(row)
+                for row in db.execute(
+                    f"""SELECT companies.id, companies.name,
+                    companies.canonical_url, companies.region, companies.province,
+                    companies.city, companies.description, companies.public_phone,
+                    companies.public_email, companies.contact_form_url, companies.score,
+                    companies.score_breakdown_json, companies.verification_status,
+                    companies.sales_stage, users.display_name AS assigned_user,
+                    companies.last_contact_at, companies.next_action_at, companies.notes,
+                    companies.last_crawled_at
+                    FROM companies
+                    LEFT JOIN users ON users.id = companies.assigned_user_id
+                    {where}
+                    ORDER BY companies.score DESC, companies.updated_at DESC,
+                        companies.id ASC""",
+                    params,
+                ).fetchall()
+            ]
+        if company_ids:
+            order = {company_id: index for index, company_id in enumerate(company_ids)}
+            rows.sort(key=lambda row: order[int(row["id"])])
         for row in rows:
             row["tags"] = ", ".join(self.get_tags(row["id"]))
             row["source_urls"] = "\n".join(item["page_url"] for item in self.list_evidence(row["id"]))
             row["data_use_note"] = "信息来自公开企业页面，需要人工核验，不代表对方已同意营销联系。"
+            row.pop("id", None)
         return rows
 
 
@@ -696,3 +738,19 @@ def _timestamp(value: datetime | str) -> str:
 
 def _login_attempt_identity(username: str, client_ip: str) -> tuple[str, str]:
     return username[:128], client_ip[:64]
+
+
+def _company_ids(values: object) -> list[int]:
+    if values is None or isinstance(values, (str, bytes)):
+        return []
+    if not isinstance(values, Iterable):
+        return []
+    result: list[int] = []
+    for value in values:
+        try:
+            company_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if company_id not in result:
+            result.append(company_id)
+    return result

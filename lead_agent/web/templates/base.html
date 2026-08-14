@@ -6,6 +6,20 @@
     <title>{% block title %}叉路 · AGV 销售获客{% endblock %}</title>
   </head>
   <body>
-    <main>{% block content %}{% endblock %}</main>
+    {% if user %}
+      <header class="site-header">
+        <a class="site-brand" href="/app">叉路 · AGV销售获客</a>
+        <nav class="site-nav" aria-label="主要导航">
+          <a href="/app">工作台</a>
+          <a href="/companies">客户</a>
+          <a href="/followups">待跟进</a>
+          <form method="post" action="/logout">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit">退出</button>
+          </form>
+        </nav>
+      </header>
+    {% endif %}
+    <main id="main-content" class="site-main">{% block content %}{% endblock %}</main>
   </body>
 </html>

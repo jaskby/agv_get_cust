@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+
+{% block title %}{{ company.name }} · 客户路线 · 叉路{% endblock %}
+
+{% block content %}
+  <nav class="breadcrumb" aria-label="当前位置">
+    <a href="/companies">客户路线</a> / <span aria-current="page">客户详情</span>
+  </nav>
+
+  <article class="company-detail">
+    {% if error %}
+      <div class="action-error" role="alert">
+        <h2>这次操作没有保存</h2>
+        <p>{{ error }}</p>
+        <p>核对填写内容后再试；如遇安全锁，请先联系管理员。</p>
+      </div>
+    {% endif %}
+    <header class="company-detail__header">
+      <p class="route-node">路径节点 · {{ company.sales_stage }}</p>
+      <h1>{{ company.name }}</h1>
+      <p>{{ company.region }}{% if company.city %} · {{ company.city }}{% endif %} · {{ company.score }} 分</p>
+      {% if company.contact_blocked %}
+        <aside class="safety-lock" role="alert" aria-labelledby="safety-lock-title">
+          <h2 id="safety-lock-title">安全锁：禁止联系</h2>
+          <p>不要拨打电话、发送邮件或通过表单联系该客户。</p>
+        </aside>
+      {% endif %}
+    </header>
+
+    <section class="company-detail__summary" aria-labelledby="summary-title">
+      <h2 id="summary-title">客户概况</h2>
+      {% if company.tags %}<p>能力标签：{{ company.tags|join("、") }}</p>{% endif %}
+      {% if company.description %}<p>{{ company.description }}</p>{% endif %}
+      {% if company.canonical_url %}<p>企业页面：{{ company.canonical_url }}</p>{% endif %}
+      <dl>
+        <div><dt>核验状态</dt><dd>{{ company.verification_status }}</dd></div>
+        <div><dt>销售阶段</dt><dd>{{ company.sales_stage }}</dd></div>
+        <div><dt>最后联系</dt><dd>{{ format_datetime(company.last_contact_at) }}</dd></div>
+        <div>
+          <dt>下一行动</dt>
+          <dd>
+            {% if company.sales_stage == "invalid" %}
+              无效客户不安排提醒
+            {% else %}
+              {{ format_datetime(company.next_action_at) }}
+            {% endif %}
+          </dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="company-contact" aria-labelledby="contact-title">
+      <h2 id="contact-title">公开联系方式</h2>
+      {% if company.public_phone %}
+        <p>电话：{{ company.public_phone }}</p>
+        {% if not company.contact_blocked and company.tel_phone %}
+          <p><a class="contact-action" href="tel:{{ company.tel_phone }}">拨打公开电话</a></p>
+        {% elif not company.contact_blocked %}
+          <p>号码格式无法安全拨打，请先人工核验。</p>
+        {% endif %}
+      {% else %}
+        <p>尚未采集到公开电话。请查看来源证据或公开联系表单。</p>
+      {% endif %}
+      {% if company.public_email %}<p>邮箱：{{ company.public_email }}</p>{% endif %}
+      {% if company.contact_form_url %}<p>联系表单：{{ company.contact_form_url }}</p>{% endif %}
+    </section>
+
+    <section class="company-evidence" aria-labelledby="evidence-title">
+      <h2 id="evidence-title">来源证据</h2>
+      {% if evidences %}
+        <ol>
+          {% for evidence in evidences %}
+            <li>
+              <h3>{{ evidence.page_title or "公开企业页面" }}</h3>
+              <p>{{ evidence.excerpt or "该来源暂无摘录，请打开公开页面人工核验。" }}</p>
+              <p>来源：{{ evidence.page_url }}</p>
+            </li>
+          {% endfor %}
+        </ol>
+      {% else %}
+        <p class="empty-state">暂无来源证据。联系前先回到企业公开页面完成人工核验。</p>
+      {% endif %}
+    </section>
+
+    <section class="followup-entry" aria-labelledby="followup-entry-title">
+      <h2 id="followup-entry-title">记录路径进展</h2>
+      {% if company.contact_blocked %}
+        <p>安全锁开启时不能新增联系跟进。</p>
+      {% else %}
+        <form method="post" action="/companies/{{ company.id }}/followups">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <p>
+            <label for="stage">客户阶段</label>
+            <select id="stage" name="stage" required>
+              {% for value, label in [("pending", "待联系"), ("contacted", "已联系"), ("interested", "有意向"), ("quoting", "报价中"), ("won", "已成交"), ("deferred", "暂缓"), ("invalid", "无效客户")] %}
+                <option value="{{ value }}"{% if company.sales_stage == value %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </p>
+          <p><label for="result">跟进结果</label><input id="result" name="result" type="text"></p>
+          <p><label for="notes">备注</label><textarea id="notes" name="notes"></textarea></p>
+          <p><label for="next-action-at">下次行动时间（上海时间）</label><input id="next-action-at" name="next_action_at" type="datetime-local"></p>
+          <button type="submit">保存跟进</button>
+        </form>
+      {% endif %}
+    </section>
+
+    <section class="contact-safety" aria-labelledby="contact-safety-title">
+      <h2 id="contact-safety-title">联系安全</h2>
+      {% if company.contact_blocked %}
+        {% if user.role == "admin" %}
+          <form method="post" action="/companies/{{ company.id }}/unblock">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label for="unblock-reason">解除原因</label>
+            <input id="unblock-reason" name="reason" type="text" required>
+            <button type="submit">管理员解除安全锁</button>
+          </form>
+        {% else %}
+          <p>只有管理员可以解除安全锁。</p>
+        {% endif %}
+      {% else %}
+        <form method="post" action="/companies/{{ company.id }}/block">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label for="block-reason">禁止联系原因</label>
+          <input id="block-reason" name="reason" type="text" required>
+          <button type="submit">开启禁止联系安全锁</button>
+        </form>
+      {% endif %}
+    </section>
+
+    <section class="activity-log" aria-labelledby="activity-title">
+      <h2 id="activity-title">跟进记录</h2>
+      {% if activities %}
+        <ol>
+          {% for activity in activities %}
+            <li>{{ format_datetime(activity.activity_at) }} · {{ activity.result or activity.notes or activity.activity_type }}</li>
+          {% endfor %}
+        </ol>
+      {% else %}
+        <p class="empty-state">还没有跟进记录。完成联系后，在上方记录结果和下一步。</p>
+      {% endif %}
+    </section>
+  </article>
+{% endblock %}
