@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -80,7 +81,7 @@ class LeadAgent:
             key=lambda row: bool(query.preferred_industries & set(row["tags"])),
             reverse=True,
         )
-        result_limit = _safe_limit(query.limit if limit is None else limit)
+        result_limit = query.limit if limit is None else _safe_limit(limit)
         results = matches[:result_limit]
         if user_id is not None:
             self.repository.record_search_history(
@@ -100,19 +101,27 @@ class LeadAgent:
 
 
 def infer_location(text: str) -> tuple[str, str]:
-    province = next(
-        (term for term in sorted(PROVINCE_TERMS, key=len, reverse=True) if term in text),
-        "",
+    address_match = re.search(
+        r"(?:公司地址|所在地|地址)\s*[：:]?\s*([^，,。；;\r\n]+)",
+        text,
     )
-    city = next(
-        (term for term in sorted(CITY_TERMS, key=len, reverse=True) if term in text),
-        "",
-    )
+    location_text = address_match.group(1) if address_match else text
+    province = _first_location_term(location_text, PROVINCE_TERMS)
+    city = _first_location_term(location_text, CITY_TERMS)
     return province, city
 
 
 def _safe_limit(value: int) -> int:
-    return max(1, min(500, int(value)))
+    return max(0, min(500, int(value)))
+
+
+def _first_location_term(text: str, terms: tuple[str, ...]) -> str:
+    occurrences = [
+        (position, -len(term), term)
+        for term in terms
+        if (position := text.find(term)) >= 0
+    ]
+    return min(occurrences)[2] if occurrences else ""
 
 
 _PROVINCE_REGIONS = {

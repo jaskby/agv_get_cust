@@ -159,6 +159,7 @@ _PROVINCE_SUFFIXES = (
     "特别行政区",
     "自治区",
     "省",
+    "市",
 )
 _CITY_SUFFIXES = ("地区", "市")
 _SUFFIXED_CITY_PATTERN = re.compile(
@@ -218,7 +219,7 @@ class LeadQuery:
             return False
         if score < self.min_score:
             return False
-        if self.regions and not self.nationwide and company_region not in self.regions:
+        if self.regions and company_region not in self.regions:
             return False
         if self.provinces and company_province not in self.provinces:
             return False
@@ -257,8 +258,20 @@ def parse_query(raw_query: str) -> LeadQuery:
         )
         _consume(consumed, score_match.start(), score_match.end())
 
-    for term, occurrence in _non_overlapping_occurrences(raw_query, CAPABILITY_TERMS):
-        marker_span = _negative_marker_span(raw_query, occurrence.start())
+    capability_occurrences = _non_overlapping_occurrences(
+        raw_query,
+        CAPABILITY_TERMS,
+    )
+    capability_spans = [
+        (occurrence.start(), occurrence.end())
+        for _, occurrence in capability_occurrences
+    ]
+    for term, occurrence in capability_occurrences:
+        marker_span = _negative_marker_span(
+            raw_query,
+            occurrence.start(),
+            capability_spans,
+        )
         if marker_span is None:
             query.required_tags.add(term)
         else:
@@ -271,21 +284,24 @@ def parse_query(raw_query: str) -> LeadQuery:
             query.preferred_industries.add(term)
             _consume(consumed, occurrence.start(), occurrence.end())
 
-    for label, occurrence in _non_overlapping_occurrences(raw_query, STAGE_TERMS):
+    stage_occurrences = _non_overlapping_occurrences(raw_query, STAGE_TERMS)
+    stage_spans = [
+        (occurrence.start(), occurrence.end())
+        for _, occurrence in stage_occurrences
+    ]
+    for label, occurrence in stage_occurrences:
         stage = STAGE_TERMS[label]
-        marker_span = _negative_marker_span(raw_query, occurrence.start())
+        marker_span = _negative_marker_span(
+            raw_query,
+            occurrence.start(),
+            stage_spans,
+        )
         if marker_span is None:
             query.stages.add(stage)
         else:
             query.exclude_stages.add(stage)
             _consume(consumed, *marker_span)
         _consume(consumed, occurrence.start(), occurrence.end())
-
-    for province in sorted(PROVINCE_TERMS, key=len, reverse=True):
-        for occurrence in re.finditer(re.escape(province), raw_query):
-            query.provinces.add(province)
-            end = _include_suffix(raw_query, occurrence.end(), _PROVINCE_SUFFIXES)
-            _consume(consumed, occurrence.start(), end)
 
     for city in sorted(CITY_TERMS, key=len, reverse=True):
         for occurrence in re.finditer(re.escape(city), raw_query):
@@ -295,6 +311,12 @@ def parse_query(raw_query: str) -> LeadQuery:
 
     location_text = _remaining_text(raw_query, consumed)
     for occurrence in _SUFFIXED_CITY_PATTERN.finditer(location_text):
+        if not _is_generic_city_boundary(
+            raw_query,
+            consumed,
+            occurrence.end(),
+        ):
+            continue
         group_index = 1 if occurrence.group(1) is not None else 2
         city, city_offset = _location_fragment(occurrence.group(group_index))
         if city:
@@ -302,6 +324,19 @@ def parse_query(raw_query: str) -> LeadQuery:
             city_start = occurrence.start(group_index) + city_offset
             _consume(consumed, city_start, occurrence.end())
 
+    for province in sorted(PROVINCE_TERMS, key=len, reverse=True):
+        for occurrence in re.finditer(re.escape(province), raw_query):
+            term_span = (occurrence.start(), occurrence.end())
+            if (
+                any(consumed[term_span[0] : term_span[1]])
+                and province not in query.cities
+            ):
+                continue
+            query.provinces.add(province)
+            end = _include_suffix(raw_query, occurrence.end(), _PROVINCE_SUFFIXES)
+            _consume(consumed, occurrence.start(), end)
+
+    _consume_grammar_fillers(raw_query, consumed)
     query.unknown_text = _normalize_unknown(_remaining_text(raw_query, consumed))
     return query
 
@@ -346,11 +381,18 @@ def _non_overlapping_occurrences(
     return sorted(matches, key=lambda item: item[1].start())
 
 
-def _negative_marker_span(text: str, start: int) -> tuple[int, int] | None:
+def _negative_marker_span(
+    text: str,
+    start: int,
+    recognized_spans: Iterable[tuple[int, int]],
+) -> tuple[int, int] | None:
     context_start = 0
     context = text[:start]
     boundary = max(
-        (context.rfind(marker) for marker in ("，", ",", "。", "；", ";", "！", "!", "？", "?", "但")),
+        (
+            context.rfind(marker)
+            for marker in ("。", "；", ";", "！", "!", "？", "?", "但")
+        ),
         default=-1,
     )
     if boundary >= 0:
@@ -359,14 +401,46 @@ def _negative_marker_span(text: str, start: int) -> tuple[int, int] | None:
     candidates: list[tuple[int, int]] = []
     for marker in sorted(NEGATIVE_MARKERS, key=len, reverse=True):
         for match in re.finditer(re.escape(marker), context):
-            if marker == "无" and context[match.end() :].strip():
-                continue
-            candidates.append(
-                (context_start + match.start(), context_start + match.end())
+            marker_span = (
+                context_start + match.start(),
+                context_start + match.end(),
             )
+            if any(_spans_overlap(marker_span, span) for span in recognized_spans):
+                continue
+            if not _negative_gap_is_grammar(
+                text,
+                marker_span[1],
+                start,
+                recognized_spans,
+            ):
+                continue
+            candidates.append(marker_span)
     if not candidates:
         return None
     return max(candidates, key=lambda span: (span[1], span[1] - span[0]))
+
+
+def _negative_gap_is_grammar(
+    text: str,
+    start: int,
+    end: int,
+    recognized_spans: Iterable[tuple[int, int]],
+) -> bool:
+    gap = list(text[start:end])
+    for span_start, span_end in recognized_spans:
+        overlap_start = max(start, span_start)
+        overlap_end = min(end, span_end)
+        for index in range(overlap_start, overlap_end):
+            gap[index - start] = " "
+    normalized = "".join(gap)
+    for connector in ("以及", "和", "及", "与"):
+        normalized = normalized.replace(connector, " ")
+    normalized = re.sub(r"[\s,，、/\\.。;；:：!！?？()（）\-]+", "", normalized)
+    return normalized == ""
+
+
+def _spans_overlap(first: tuple[int, int], second: tuple[int, int]) -> bool:
+    return first[0] < second[1] and second[0] < first[1]
 
 
 def _include_suffix(text: str, end: int, suffixes: Iterable[str]) -> int:
@@ -398,8 +472,60 @@ def _location_fragment(value: str) -> tuple[str, int]:
     return value[boundary:], boundary
 
 
+def _is_generic_city_boundary(
+    text: str,
+    consumed: list[bool],
+    end: int,
+) -> bool:
+    if end >= len(text) or consumed[end] or not _is_chinese(text[end]):
+        return True
+    grammar_terms = (
+        *CAPABILITY_TERMS,
+        *INDUSTRY_TERMS,
+        *REGION_TERMS,
+        *STAGE_TERMS,
+        *QUERY_FILLERS,
+        *PROVINCE_TERMS,
+        *CITY_TERMS,
+        "全国",
+    )
+    return any(text.startswith(term, end) for term in grammar_terms)
+
+
+def _is_chinese(value: str) -> bool:
+    return "\u4e00" <= value <= "\u9fff"
+
+
+def _consume_grammar_fillers(text: str, consumed: list[bool]) -> None:
+    changed = True
+    while changed:
+        changed = False
+        for filler in sorted(QUERY_FILLERS, key=len, reverse=True):
+            for occurrence in re.finditer(re.escape(filler), text):
+                start, end = occurrence.span()
+                if any(consumed[start:end]):
+                    continue
+                left = _neighbor_index(text, start - 1, -1)
+                right = _neighbor_index(text, end, 1)
+                left_consumed = left >= 0 and consumed[left]
+                right_consumed = right < len(text) and consumed[right]
+                should_consume = left_consumed or right_consumed
+                if filler == "和":
+                    should_consume = left_consumed and right_consumed
+                elif filler == "有":
+                    should_consume = right_consumed
+                elif filler == "找" and left < 0:
+                    should_consume = True
+                if should_consume:
+                    _consume(consumed, start, end)
+                    changed = True
+
+
+def _neighbor_index(text: str, index: int, step: int) -> int:
+    while 0 <= index < len(text) and not _is_chinese(text[index]) and not text[index].isalnum():
+        index += step
+    return index
+
+
 def _normalize_unknown(value: str) -> str:
-    normalized = value
-    for filler in sorted(QUERY_FILLERS, key=len, reverse=True):
-        normalized = normalized.replace(filler, " ")
-    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", normalized)
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", value)

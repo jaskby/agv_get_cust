@@ -1,3 +1,5 @@
+import pytest
+
 from lead_agent.query_parser import LeadQuery, parse_query
 
 
@@ -91,6 +93,78 @@ def test_suffixed_city_offsets_still_map_after_comma():
     assert query.cities == {"昆山"}
     assert query.required_tags == {"AGV"}
     assert query.unknown_text == "海外交付经验"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_unknown"),
+    [
+        ("开拓海外市场的AGV企业", "开拓海外市场"),
+        ("有色金属AGV", "有色金属"),
+        ("和田客户AGV", "和田客户"),
+        ("市场的AGV", "市场"),
+    ],
+)
+def test_unknown_phrases_are_not_consumed_as_grammar_or_cities(
+    text, expected_unknown
+):
+    query = parse_query(text)
+
+    assert query.required_tags == {"AGV"}
+    assert query.cities == set()
+    assert query.unknown_text == expected_unknown
+
+
+def test_negative_capability_scope_stops_at_unknown_text():
+    query = parse_query("没有无人叉车经验的AGV公司")
+
+    assert query.exclude_tags == {"无人叉车"}
+    assert query.required_tags == {"AGV"}
+
+
+def test_negative_stage_scope_keeps_recognized_lists():
+    query = parse_query("排除已成交和无效客户")
+
+    assert query.exclude_stages == {"won", "invalid"}
+    assert query.stages == set()
+
+
+def test_same_name_province_with_city_suffix_keeps_city_filter():
+    query = parse_query("吉林市AGV")
+
+    assert "吉林" in query.cities
+    assert query.required_tags == {"AGV"}
+    assert "市" not in query.unknown_text
+
+
+def test_municipality_filters_match_suffixed_company_values():
+    query = LeadQuery(raw_query="北京", provinces={"北京"}, cities={"北京"})
+
+    assert query.matches(
+        {"province": "北京市", "city": "北京市", "score": 0},
+        set(),
+    )
+
+
+def test_nationwide_does_not_disable_explicit_region_filter():
+    query = parse_query("全国华东AGV")
+    outside_region = {
+        "region": "华南",
+        "province": "广东",
+        "city": "深圳",
+        "score": 80,
+    }
+
+    assert query.nationwide is True
+    assert query.regions == {"华东"}
+    assert query.matches(outside_region, {"AGV"}) is False
+
+
+@pytest.mark.parametrize("text", ["昆山市公司", "昆山市AGV"])
+def test_generic_city_requires_a_valid_suffix_boundary(text):
+    query = parse_query(text)
+
+    assert query.cities == {"昆山"}
+    assert "昆山" not in query.unknown_text
 
 
 def test_limit_has_a_lower_bound_and_invalid_quantity_keeps_default():

@@ -2,6 +2,7 @@ import json
 import sqlite3
 
 import lead_agent.service as service
+import pytest
 from lead_agent.config import CrawlConfig, SeedSource
 from lead_agent.models import Company
 from lead_agent.service import LeadAgent
@@ -161,10 +162,22 @@ def test_explicit_search_limit_is_safely_capped(tmp_path):
         agent.repository.add_tags(company_id, {"AGV"})
         company_ids.append(company_id)
 
-    assert [row["id"] for row in agent.search("找3家AGV企业", limit=0)] == [
-        company_ids[0]
-    ]
+    user_id = agent.repository.create_user(
+        "sales-zero-limit",
+        "零结果销售",
+        "hash",
+        "sales",
+        True,
+        False,
+    )
+
+    assert agent.search("找3家AGV企业", limit=0, user_id=user_id) == []
+    assert agent.search("找3家AGV企业", limit=-10) == []
+    assert len(agent.search("找1家AGV企业", limit=None)) == 1
     assert len(agent.search("找1家AGV企业", limit=999)) == 3
+    assert agent.repository.list_search_history(user_id, limit=1)[0][
+        "result_count"
+    ] == 0
 
 
 def test_search_history_is_newest_first_and_has_a_safe_limit(tmp_path):
@@ -186,6 +199,20 @@ def test_search_history_is_newest_first_and_has_a_safe_limit(tmp_path):
     assert newest[0]["raw_query"] == "第二次查询"
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("地址：江苏苏州，服务北京客户", ("江苏", "苏州")),
+        ("服务北京客户。公司地址：江苏省苏州市工业园区", ("江苏", "苏州")),
+        ("江苏省苏州市工业园区", ("江苏", "苏州")),
+        ("江苏苏州，服务北京客户", ("江苏", "苏州")),
+        ("地址：北京市朝阳区", ("北京", "北京")),
+    ],
+)
+def test_infer_location_prefers_address_context_and_text_order(text, expected):
+    assert service.infer_location(text) == expected
+
+
 def test_infer_location_and_crawl_populate_province_and_city(tmp_path, sample_html):
     localized_html = sample_html.replace(
         "服务汽车、锂电、家电制造客户",
@@ -205,3 +232,31 @@ def test_infer_location_and_crawl_populate_province_and_city(tmp_path, sample_ht
     assert len(rows) == 1
     assert rows[0]["province"] == "江苏"
     assert rows[0]["city"] == "苏州"
+
+
+def test_recrawl_does_not_overwrite_existing_location(tmp_path, sample_html):
+    first_html = sample_html.replace(
+        "服务汽车、锂电、家电制造客户",
+        "地址：江苏省苏州市工业园区。服务汽车、锂电、家电制造客户",
+    )
+    later_html = sample_html.replace(
+        "服务汽车、锂电、家电制造客户",
+        "服务北京客户，也提供汽车、锂电、家电解决方案",
+    )
+    agent = LeadAgent(tmp_path / "stable-location.sqlite3")
+    seeds = [
+        SeedSource(
+            "https://stable-location.example/",
+            "稳定地点集成商",
+            "company_url",
+        )
+    ]
+    config = CrawlConfig(max_depth=0, delay_seconds=0)
+
+    agent.run("全国 AGV", seeds, config, fetcher=lambda url, config: first_html)
+    company_id = agent.repository.list_companies()[0]["id"]
+    agent.run("全国 AGV", seeds, config, fetcher=lambda url, config: later_html)
+
+    company = agent.repository.get_company(company_id)
+    assert company["province"] == "江苏"
+    assert company["city"] == "苏州"
