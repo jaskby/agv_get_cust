@@ -162,7 +162,9 @@ _PROVINCE_REGIONS = {
 
 
 def _infer_region(text: str, province: str = "") -> str:
+    if province in _PROVINCE_REGIONS:
+        return _PROVINCE_REGIONS[province]
     for region in ("华东", "华南", "华中", "华北", "西南", "西北", "东北"):
         if region in text:
             return region
-    return _PROVINCE_REGIONS.get(province, "")
+    return ""

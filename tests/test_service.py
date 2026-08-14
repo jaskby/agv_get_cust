@@ -213,6 +213,13 @@ def test_infer_location_prefers_address_context_and_text_order(text, expected):
     assert service.infer_location(text) == expected
 
 
+def test_infer_region_prioritizes_known_province_over_other_service_regions():
+    assert service._infer_region(
+        "地址：江苏苏州；服务华南客户",
+        "江苏",
+    ) == "华东"
+
+
 def test_infer_location_and_crawl_populate_province_and_city(tmp_path, sample_html):
     localized_html = sample_html.replace(
         "服务汽车、锂电、家电制造客户",
@@ -237,11 +244,11 @@ def test_infer_location_and_crawl_populate_province_and_city(tmp_path, sample_ht
 def test_recrawl_does_not_overwrite_existing_location(tmp_path, sample_html):
     first_html = sample_html.replace(
         "服务汽车、锂电、家电制造客户",
-        "地址：江苏省苏州市工业园区。服务汽车、锂电、家电制造客户",
+        "地址：江苏省苏州市工业园区；服务华南客户及汽车、锂电、家电制造客户",
     )
     later_html = sample_html.replace(
         "服务汽车、锂电、家电制造客户",
-        "服务北京客户，也提供汽车、锂电、家电解决方案",
+        "服务北京和华北客户，也提供汽车、锂电、家电解决方案",
     )
     agent = LeadAgent(tmp_path / "stable-location.sqlite3")
     seeds = [
@@ -255,8 +262,19 @@ def test_recrawl_does_not_overwrite_existing_location(tmp_path, sample_html):
 
     agent.run("全国 AGV", seeds, config, fetcher=lambda url, config: first_html)
     company_id = agent.repository.list_companies()[0]["id"]
+    first_company = agent.repository.get_company(company_id)
+    assert (
+        first_company["province"],
+        first_company["city"],
+        first_company["region"],
+    ) == ("江苏", "苏州", "华东")
+
     agent.run("全国 AGV", seeds, config, fetcher=lambda url, config: later_html)
 
     company = agent.repository.get_company(company_id)
-    assert company["province"] == "江苏"
-    assert company["city"] == "苏州"
+    assert (company["province"], company["city"], company["region"]) == (
+        "江苏",
+        "苏州",
+        "华东",
+    )
+    assert [row["id"] for row in agent.search("华东江苏苏州AGV")] == [company_id]

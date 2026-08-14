@@ -163,7 +163,7 @@ _PROVINCE_SUFFIXES = (
 )
 _CITY_SUFFIXES = ("地区", "市")
 _SUFFIXED_CITY_PATTERN = re.compile(
-    r"(?:([\u4e00-\u9fff]{1,9})市|([\u4e00-\u9fff]{1,8})地区)"
+    r"(?:([\u4e00-\u9fff]{2,9})市|([\u4e00-\u9fff]{2,8})地区)"
 )
 _SCORE_PATTERN = re.compile(
     r"(?:不少于|不低于|大于等于|>=)\s*(\d{1,3})\s*分?"
@@ -319,7 +319,7 @@ def parse_query(raw_query: str) -> LeadQuery:
             continue
         group_index = 1 if occurrence.group(1) is not None else 2
         city, city_offset = _location_fragment(occurrence.group(group_index))
-        if city:
+        if len(city) >= 2 and not city.endswith("城"):
             query.cities.add(city)
             city_start = occurrence.start(group_index) + city_offset
             _consume(consumed, city_start, occurrence.end())
@@ -433,8 +433,17 @@ def _negative_gap_is_grammar(
         for index in range(overlap_start, overlap_end):
             gap[index - start] = " "
     normalized = "".join(gap)
-    for connector in ("以及", "和", "及", "与"):
-        normalized = normalized.replace(connector, " ")
+    for grammar_term in (
+        "公司",
+        "企业",
+        "产品",
+        "客户",
+        "以及",
+        "和",
+        "及",
+        "与",
+    ):
+        normalized = normalized.replace(grammar_term, " ")
     normalized = re.sub(r"[\s,，、/\\.。;；:：!！?？()（）\-]+", "", normalized)
     return normalized == ""
 

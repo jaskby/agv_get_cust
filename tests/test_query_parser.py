@@ -121,6 +121,13 @@ def test_negative_capability_scope_stops_at_unknown_text():
     assert query.required_tags == {"AGV"}
 
 
+def test_negative_capability_scope_allows_explicit_list_qualifiers():
+    query = parse_query("排除AGV公司和WMS")
+
+    assert query.exclude_tags == {"AGV", "WMS"}
+    assert query.required_tags == set()
+
+
 def test_negative_stage_scope_keeps_recognized_lists():
     query = parse_query("排除已成交和无效客户")
 
@@ -165,6 +172,22 @@ def test_generic_city_requires_a_valid_suffix_boundary(text):
 
     assert query.cities == {"昆山"}
     assert "昆山" not in query.unknown_text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_unknown"),
+    [
+        ("城市AGV", "城市"),
+        ("上市公司AGV", "上市"),
+        ("智慧城市AGV", "智慧城市"),
+    ],
+)
+def test_generic_city_rejects_common_non_location_words(text, expected_unknown):
+    query = parse_query(text)
+
+    assert query.required_tags == {"AGV"}
+    assert query.cities == set()
+    assert query.unknown_text == expected_unknown
 
 
 def test_limit_has_a_lower_bound_and_invalid_quantity_keeps_default():

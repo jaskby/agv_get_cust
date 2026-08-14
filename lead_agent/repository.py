@@ -141,8 +141,9 @@ class LeadRepository:
                 key: (values[key] if values.get(key) not in (None, "", 0, {}) else row[key])
                 for key in harvested_columns
             }
-            for location_field in ("province", "city"):
-                merged[location_field] = row[location_field] or values[location_field]
+            if row["province"] or row["city"]:
+                for location_field in ("province", "city", "region"):
+                    merged[location_field] = row[location_field]
             merged["updated_at"] = utc_now()
             merged["score_breakdown_json"] = values["score_breakdown_json"] if company.score_breakdown else row["score_breakdown_json"]
             db.execute(
