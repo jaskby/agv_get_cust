@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -93,6 +95,73 @@ class LeadRepository:
                 """
             )
             apply_migrations(db)
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Yield one explicitly managed connection for an atomic write."""
+        self.initialize()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def insert_activity_in_transaction(
+        self,
+        db: sqlite3.Connection,
+        activity_values: Mapping[str, Any],
+    ) -> int:
+        """Insert an activity on the caller's transaction without committing."""
+        cursor = db.execute(
+            """INSERT INTO activities(
+                company_id, activity_type, result, activity_at, next_action_at,
+                notes, user_id, stage_from, stage_to
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                activity_values["company_id"],
+                activity_values["activity_type"],
+                activity_values.get("result", ""),
+                activity_values["activity_at"],
+                activity_values.get("next_action_at", ""),
+                activity_values.get("notes", ""),
+                activity_values.get("user_id"),
+                activity_values.get("stage_from"),
+                activity_values.get("stage_to"),
+            ),
+        )
+        return int(cursor.lastrowid)
+
+    def list_due_followups(
+        self,
+        user_id: int,
+        before: str,
+        not_before: str | None = None,
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        clauses = [
+            "assigned_user_id = ?",
+            "contact_blocked = 0",
+            "next_action_at IS NOT NULL",
+            "next_action_at <> ''",
+            "next_action_at <= ?",
+        ]
+        params: list[Any] = [user_id, before]
+        if not_before is not None:
+            clauses.append("next_action_at >= ?")
+            params.append(not_before)
+        with self._connect() as db:
+            rows = db.execute(
+                f"""SELECT * FROM companies
+                WHERE {' AND '.join(clauses)}
+                ORDER BY next_action_at ASC, id ASC""",
+                params,
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def upsert_company(self, company: Company) -> int:
         self.initialize()
