@@ -149,19 +149,21 @@ class LeadRepository:
         clauses = [
             "assigned_user_id = ?",
             "contact_blocked = 0",
+            "sales_stage <> 'invalid'",
             "next_action_at IS NOT NULL",
             "next_action_at <> ''",
-            "next_action_at <= ?",
+            "julianday(next_action_at) IS NOT NULL",
+            "julianday(next_action_at) <= julianday(?)",
         ]
         params: list[Any] = [user_id, before]
         if not_before is not None:
-            clauses.append("next_action_at >= ?")
+            clauses.append("julianday(next_action_at) >= julianday(?)")
             params.append(not_before)
         with self._connect() as db:
             rows = db.execute(
                 f"""SELECT * FROM companies
                 WHERE {' AND '.join(clauses)}
-                ORDER BY next_action_at ASC, id ASC""",
+                ORDER BY julianday(next_action_at) ASC, id ASC""",
                 params,
             ).fetchall()
             return [dict(row) for row in rows]
