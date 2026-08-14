@@ -6,6 +6,16 @@ from lead_agent.models import Company
 from lead_agent.repository import LeadRepository
 
 
+class CountingRepository(LeadRepository):
+    def __init__(self, path):
+        super().__init__(path)
+        self.connect_calls = 0
+
+    def _connect(self):
+        self.connect_calls += 1
+        return super()._connect()
+
+
 @pytest.fixture
 def repo(tmp_path):
     repository = LeadRepository(tmp_path / "pipeline.sqlite3")
@@ -324,3 +334,34 @@ def test_transaction_context_commits_rolls_back_and_closes(repo, company_id):
             raise RuntimeError("rollback")
 
     assert repo.get_company(company_id)["sales_stage"] == "contacted"
+
+
+def test_transaction_initializes_new_schema_with_one_connection(tmp_path):
+    repo = CountingRepository(tmp_path / "new-transaction.sqlite3")
+    calls_before_transaction = repo.connect_calls
+
+    with repo.transaction() as db:
+        assert repo.connect_calls - calls_before_transaction == 1
+        db.execute(
+            """INSERT INTO users(username, display_name, password_hash, role)
+            VALUES (?, ?, ?, ?)""",
+            ("new-sales", "新销售", "hash", "sales"),
+        )
+
+    assert repo.connect_calls - calls_before_transaction == 1
+    with sqlite3.connect(repo.path) as db:
+        assert db.execute(
+            "SELECT username FROM users WHERE username = ?", ("new-sales",)
+        ).fetchone() == ("new-sales",)
+
+
+def test_transaction_uses_one_connection_after_preinitialization(tmp_path):
+    repo = CountingRepository(tmp_path / "initialized-transaction.sqlite3")
+    repo.initialize()
+    calls_before_transaction = repo.connect_calls
+
+    with repo.transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        assert repo.connect_calls - calls_before_transaction == 1
+
+    assert repo.connect_calls - calls_before_transaction == 1

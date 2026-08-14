@@ -23,85 +23,88 @@ class LeadRepository:
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
+    def _initialize_connection(self, db: sqlite3.Connection) -> None:
+        db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS companies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                normalized_name TEXT NOT NULL,
+                domain TEXT NOT NULL DEFAULT '',
+                canonical_url TEXT NOT NULL DEFAULT '',
+                province TEXT NOT NULL DEFAULT '',
+                city TEXT NOT NULL DEFAULT '',
+                region TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                public_phone TEXT NOT NULL DEFAULT '',
+                public_email TEXT NOT NULL DEFAULT '',
+                contact_form_url TEXT NOT NULL DEFAULT '',
+                address TEXT NOT NULL DEFAULT '',
+                score INTEGER NOT NULL DEFAULT 0,
+                score_breakdown_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending_review',
+                notes TEXT NOT NULL DEFAULT '',
+                first_seen_at TEXT NOT NULL,
+                last_crawled_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_domain
+                ON companies(domain) WHERE domain <> '';
+            CREATE INDEX IF NOT EXISTS idx_companies_name_address
+                ON companies(normalized_name, address);
+            CREATE INDEX IF NOT EXISTS idx_companies_filter
+                ON companies(score, status, region);
+
+            CREATE TABLE IF NOT EXISTS company_tags (
+                company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL,
+                PRIMARY KEY(company_id, tag)
+            );
+            CREATE TABLE IF NOT EXISTS evidences (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                page_url TEXT NOT NULL,
+                page_title TEXT NOT NULL DEFAULT '',
+                evidence_type TEXT NOT NULL DEFAULT 'business',
+                matched_terms_json TEXT NOT NULL DEFAULT '[]',
+                excerpt TEXT NOT NULL DEFAULT '',
+                collected_at TEXT NOT NULL,
+                UNIQUE(company_id, page_url, evidence_type)
+            );
+            CREATE TABLE IF NOT EXISTS activities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                activity_type TEXT NOT NULL,
+                result TEXT NOT NULL DEFAULT '',
+                activity_at TEXT NOT NULL,
+                next_action_at TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS crawl_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                pages_seen INTEGER NOT NULL DEFAULT 0,
+                pages_saved INTEGER NOT NULL DEFAULT 0,
+                pages_skipped INTEGER NOT NULL DEFAULT 0,
+                failures INTEGER NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT ''
+            );
+            """
+        )
+        apply_migrations(db)
+
     def initialize(self) -> None:
         with self._connect() as db:
-            db.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS companies (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL,
-                    normalized_name TEXT NOT NULL,
-                    domain TEXT NOT NULL DEFAULT '',
-                    canonical_url TEXT NOT NULL DEFAULT '',
-                    province TEXT NOT NULL DEFAULT '',
-                    city TEXT NOT NULL DEFAULT '',
-                    region TEXT NOT NULL DEFAULT '',
-                    description TEXT NOT NULL DEFAULT '',
-                    public_phone TEXT NOT NULL DEFAULT '',
-                    public_email TEXT NOT NULL DEFAULT '',
-                    contact_form_url TEXT NOT NULL DEFAULT '',
-                    address TEXT NOT NULL DEFAULT '',
-                    score INTEGER NOT NULL DEFAULT 0,
-                    score_breakdown_json TEXT NOT NULL DEFAULT '{}',
-                    status TEXT NOT NULL DEFAULT 'pending_review',
-                    notes TEXT NOT NULL DEFAULT '',
-                    first_seen_at TEXT NOT NULL,
-                    last_crawled_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_domain
-                    ON companies(domain) WHERE domain <> '';
-                CREATE INDEX IF NOT EXISTS idx_companies_name_address
-                    ON companies(normalized_name, address);
-                CREATE INDEX IF NOT EXISTS idx_companies_filter
-                    ON companies(score, status, region);
-
-                CREATE TABLE IF NOT EXISTS company_tags (
-                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-                    tag TEXT NOT NULL,
-                    PRIMARY KEY(company_id, tag)
-                );
-                CREATE TABLE IF NOT EXISTS evidences (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-                    page_url TEXT NOT NULL,
-                    page_title TEXT NOT NULL DEFAULT '',
-                    evidence_type TEXT NOT NULL DEFAULT 'business',
-                    matched_terms_json TEXT NOT NULL DEFAULT '[]',
-                    excerpt TEXT NOT NULL DEFAULT '',
-                    collected_at TEXT NOT NULL,
-                    UNIQUE(company_id, page_url, evidence_type)
-                );
-                CREATE TABLE IF NOT EXISTS activities (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-                    activity_type TEXT NOT NULL,
-                    result TEXT NOT NULL DEFAULT '',
-                    activity_at TEXT NOT NULL,
-                    next_action_at TEXT NOT NULL DEFAULT '',
-                    notes TEXT NOT NULL DEFAULT ''
-                );
-                CREATE TABLE IF NOT EXISTS crawl_runs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    started_at TEXT NOT NULL,
-                    finished_at TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL,
-                    pages_seen INTEGER NOT NULL DEFAULT 0,
-                    pages_saved INTEGER NOT NULL DEFAULT 0,
-                    pages_skipped INTEGER NOT NULL DEFAULT 0,
-                    failures INTEGER NOT NULL DEFAULT 0,
-                    message TEXT NOT NULL DEFAULT ''
-                );
-                """
-            )
-            apply_migrations(db)
+            self._initialize_connection(db)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Yield one explicitly managed connection for an atomic write."""
-        self.initialize()
         db = self._connect()
         try:
+            self._initialize_connection(db)
             db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
