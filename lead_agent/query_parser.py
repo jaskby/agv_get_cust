@@ -166,7 +166,7 @@ _SUFFIXED_CITY_PATTERN = re.compile(
 )
 _SCORE_PATTERN = re.compile(
     r"(?:不少于|不低于|大于等于|>=)\s*(\d{1,3})\s*分?"
-    r"|(?P<above>\d{1,3})\s*分\s*(?:以上|及以上)"
+    r"|(?P<above>\d{1,3})\s*分?\s*(?:以上|及以上)"
 )
 
 
@@ -295,10 +295,12 @@ def parse_query(raw_query: str) -> LeadQuery:
 
     location_text = _remaining_text(raw_query, consumed)
     for occurrence in _SUFFIXED_CITY_PATTERN.finditer(location_text):
-        city = _strip_location_prefix(occurrence.group(1) or occurrence.group(2))
+        group_index = 1 if occurrence.group(1) is not None else 2
+        city, city_offset = _location_fragment(occurrence.group(group_index))
         if city:
             query.cities.add(city)
-            _consume(consumed, occurrence.start(), occurrence.end())
+            city_start = occurrence.start(group_index) + city_offset
+            _consume(consumed, city_start, occurrence.end())
 
     query.unknown_text = _normalize_unknown(_remaining_text(raw_query, consumed))
     return query
@@ -388,18 +390,12 @@ def _remaining_text(text: str, consumed: list[bool]) -> str:
     return "".join(" " if consumed[index] else character for index, character in enumerate(text))
 
 
-def _strip_location_prefix(value: str) -> str:
-    prefixes = (*QUERY_FILLERS, *REGION_TERMS, *PROVINCE_TERMS, "省")
-    result = value
-    changed = True
-    while changed:
-        changed = False
-        for prefix in sorted(prefixes, key=len, reverse=True):
-            if result.startswith(prefix):
-                result = result[len(prefix) :]
-                changed = True
-                break
-    return result
+def _location_fragment(value: str) -> tuple[str, int]:
+    boundary = 0
+    for filler in sorted(QUERY_FILLERS, key=len, reverse=True):
+        for occurrence in re.finditer(re.escape(filler), value):
+            boundary = max(boundary, occurrence.end())
+    return value[boundary:], boundary
 
 
 def _normalize_unknown(value: str) -> str:

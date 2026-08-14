@@ -69,6 +69,30 @@ def test_parses_known_city_with_city_suffix_and_exact_province():
     assert query.unknown_text == ""
 
 
+def test_parses_score_above_without_requiring_score_unit():
+    query = parse_query("AGV 70以上")
+
+    assert query.min_score == 70
+    assert "70" not in query.unknown_text
+
+
+def test_suffixed_city_preserves_unknown_prefix_without_comma():
+    query = parse_query("海外交付经验的昆山市AGV")
+
+    assert query.cities == {"昆山"}
+    assert query.required_tags == {"AGV"}
+    assert "海外交付经验" in query.unknown_text
+    assert "昆山" not in query.unknown_text
+
+
+def test_suffixed_city_offsets_still_map_after_comma():
+    query = parse_query("海外交付经验，昆山市AGV")
+
+    assert query.cities == {"昆山"}
+    assert query.required_tags == {"AGV"}
+    assert query.unknown_text == "海外交付经验"
+
+
 def test_limit_has_a_lower_bound_and_invalid_quantity_keeps_default():
     assert parse_query("找0家AGV企业").limit == 1
 
