@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+
+{% block title %}采集运行 · 管理员 · 叉路{% endblock %}
+
+{% block content %}
+  <h1>采集运行</h1>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+
+  <section aria-labelledby="start-crawl-title">
+    <h2 id="start-crawl-title">开始一次采集</h2>
+    <form method="post" action="/admin/crawls">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% for source in sources %}
+        <label>
+          <input type="checkbox" name="source_ids" value="{{ source.id }}">
+          {{ source.name }} · {{ source.url }}
+        </label>
+      {% endfor %}
+      <button type="submit">开始采集</button>
+    </form>
+  </section>
+
+  {% if selected_run %}
+    <section aria-labelledby="crawl-detail-title">
+      <h2 id="crawl-detail-title">运行 #{{ selected_run.id }}</h2>
+      <p>状态：{{ selected_run.status }}</p>
+      <p>页面 {{ selected_run.pages_seen }} · 保存 {{ selected_run.pages_saved }} · 跳过 {{ selected_run.pages_skipped }} · 失败 {{ selected_run.failures }}</p>
+      <p>{{ selected_run.message }}</p>
+      {% if failures %}
+        <ul>
+          {% for failure in failures %}
+            <li>{{ failure.url }} · {{ failure.error }}</li>
+          {% endfor %}
+        </ul>
+        <form method="post" action="/admin/crawls/{{ selected_run.id }}/retry-failures">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit">只重试失败网址</button>
+        </form>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  <section aria-labelledby="crawl-history-title">
+    <h2 id="crawl-history-title">运行历史</h2>
+    {% if runs %}
+      <ul>
+        {% for run in runs %}
+          <li><a href="/admin/crawls/{{ run.id }}">#{{ run.id }}</a> · {{ run.status }} · {{ run.started_at }}</li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>还没有运行记录。选择公开入口后开始第一次采集。</p>
+    {% endif %}
+  </section>
+{% endblock %}

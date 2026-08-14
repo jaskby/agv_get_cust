@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block title %}采集入口 · 管理员 · 叉路{% endblock %}
+
+{% block content %}
+  <h1>公开采集入口</h1>
+  <p>只添加无需登录即可查看的公开企业页面或公开名录。</p>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+
+  <section aria-labelledby="source-form-title">
+    <h2 id="source-form-title">新增或编辑入口</h2>
+    <form method="post" action="/admin/sources">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="source-id">编辑入口 ID（新增时留空）</label>
+      <input id="source-id" name="source_id" type="number" min="1">
+      <label for="source-name">名称</label>
+      <input id="source-name" name="name" type="text" required>
+      <label for="source-url">公开网址</label>
+      <input id="source-url" name="url" type="url" required>
+      <label for="source-type">入口类型</label>
+      <select id="source-type" name="source_type">
+        <option value="company_url">企业官网</option>
+        <option value="directory">公开名录</option>
+        <option value="manual">手动入口</option>
+      </select>
+      <button type="submit">保存入口</button>
+    </form>
+  </section>
+
+  <section aria-labelledby="source-list-title">
+    <h2 id="source-list-title">已配置入口</h2>
+    {% if sources %}
+      <ul>
+        {% for source in sources %}
+          <li>
+            #{{ source.id }} · {{ source.name }} · {{ source.url }} ·
+            {{ "已启用" if source.enabled else "已停用" }}
+            <form method="post" action="/admin/sources/{{ source.id }}/toggle">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit">{{ "停用" if source.enabled else "启用" }}</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>还没有采集入口。先添加一个公开企业页面。</p>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="duplicate-title">
+    <h2 id="duplicate-title">待判断的重复企业</h2>
+    {% if duplicate_candidates %}
+      <ul>
+        {% for candidate in duplicate_candidates %}
+          <li>
+            {{ candidate.company_name }} / {{ candidate.candidate_company_name }}
+            <form method="post" action="/admin/companies/{{ candidate.candidate_company_id }}/merge">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="keep_company_id" value="{{ candidate.company_id }}">
+              <label for="reason-{{ candidate.id }}">合并原因</label>
+              <input id="reason-{{ candidate.id }}" name="reason" type="text" required>
+              <button type="submit">合并</button>
+            </form>
+            <form method="post" action="/admin/duplicates/{{ candidate.id }}/dismiss">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit">不是同一企业</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>当前没有待判断的重复企业。</p>
+    {% endif %}
+  </section>
+{% endblock %}

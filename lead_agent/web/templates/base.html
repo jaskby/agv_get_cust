@@ -13,6 +13,11 @@
           <a href="/app">工作台</a>
           <a href="/companies">客户</a>
           <a href="/followups">待跟进</a>
+          {% if user.role == "admin" %}
+            <a href="/admin/sources">采集入口</a>
+            <a href="/admin/crawls">采集运行</a>
+            <a href="/admin/users">用户</a>
+          {% endif %}
           <form method="post" action="/logout">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit">退出</button>

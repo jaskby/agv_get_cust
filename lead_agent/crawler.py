@@ -5,11 +5,16 @@ import ssl
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
-from urllib.request import Request, urlopen
+from urllib.request import (
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    Request,
+    build_opener,
+)
 
 from .config import CrawlConfig, SeedSource
 from .extraction import PageExtraction, extract_page
-from .policy import CrawlPolicy
+from .policy import CrawlPolicy, validate_public_seed_url
 
 
 @dataclass
@@ -17,6 +22,19 @@ class CrawlResult:
     pages: list[PageExtraction] = field(default_factory=list)
     skipped_urls: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
+
+
+class _PublicRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        safe_url = validate_public_seed_url(newurl)
+        return super().redirect_request(
+            req,
+            fp,
+            code,
+            msg,
+            headers,
+            safe_url,
+        )
 
 
 class PublicSiteCrawler:
@@ -59,9 +77,14 @@ class PublicSiteCrawler:
         return result
 
     def _fetch(self, url: str, config: CrawlConfig) -> str:
-        request = Request(url, headers={"User-Agent": config.user_agent, "Accept": "text/html,application/xhtml+xml"})
+        safe_url = validate_public_seed_url(url)
+        request = Request(safe_url, headers={"User-Agent": config.user_agent, "Accept": "text/html,application/xhtml+xml"})
         context = _verified_ssl_context()
-        with urlopen(request, timeout=config.timeout_seconds, context=context) as response:
+        opener = build_opener(
+            _PublicRedirectHandler(),
+            HTTPSHandler(context=context),
+        )
+        with opener.open(request, timeout=config.timeout_seconds) as response:
             content_type = response.headers.get_content_type()
             if content_type not in {"text/html", "application/xhtml+xml"}:
                 raise ValueError(f"unsupported content type: {content_type}")

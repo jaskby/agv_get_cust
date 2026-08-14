@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 import posixpath
+import socket
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import urljoin, urlparse, urlunparse
 
 from .config import CrawlConfig
@@ -12,6 +16,60 @@ NON_HTML_EXTENSIONS = {
     ".js", ".json", ".mp3", ".mp4", ".pdf", ".png", ".rar", ".svg", ".tar", ".tgz",
     ".txt", ".xls", ".xlsx", ".xml", ".zip",
 }
+
+
+def validate_public_seed_url(
+    url: str,
+    resolver: Callable[..., list[tuple[Any, ...]]] = socket.getaddrinfo,
+) -> str:
+    """Return a normalized public HTTP(S) URL or reject it as unsafe."""
+    value = str(url)
+    if value != value.strip() or any(ord(character) < 32 for character in value):
+        raise ValueError("采集入口必须是完整的 HTTP 或 HTTPS 地址")
+    parsed = urlparse(value)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("采集入口必须是完整的 HTTP 或 HTTPS 地址")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("采集入口不能包含用户名或密码")
+
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if (
+        not hostname
+        or hostname == "localhost"
+        or hostname.endswith(".localhost")
+        or hostname == "local"
+        or hostname.endswith(".local")
+    ):
+        raise ValueError("采集入口不能指向本地地址")
+    try:
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("采集入口端口无效") from exc
+
+    try:
+        answers = resolver(hostname, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("采集入口域名无法安全解析") from exc
+    if not answers:
+        raise ValueError("采集入口域名无法安全解析")
+
+    for answer in answers:
+        try:
+            address_text = str(answer[4][0]).split("%", 1)[0]
+            address = ipaddress.ip_address(address_text)
+        except (IndexError, TypeError, ValueError) as exc:
+            raise ValueError("采集入口域名返回了无效地址") from exc
+        if (
+            not address.is_global
+            or address.is_loopback
+            or address.is_private
+            or address.is_link_local
+            or address.is_multicast
+            or address.is_reserved
+            or address.is_unspecified
+        ):
+            raise ValueError("采集入口不能解析到本地、私有或特殊地址")
+    return normalize_url(value)
 
 
 def normalize_url(url: str) -> str:

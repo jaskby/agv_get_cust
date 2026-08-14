@@ -263,6 +263,16 @@ def _detail_response(
             "error": error,
             "followup_values": followup_values,
             "sales_stages": SALES_STAGE_LABELS,
+            "assignable_users": (
+                [
+                    candidate
+                    for candidate in repository.list_users()
+                    if bool(candidate["enabled"])
+                    and candidate["role"] in {"sales", "admin"}
+                ]
+                if user["role"] == "admin"
+                else []
+            ),
         },
         status_code=status_code,
     )

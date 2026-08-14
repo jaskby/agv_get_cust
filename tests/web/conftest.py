@@ -46,16 +46,33 @@ def web_client(web_settings):
 @pytest.fixture
 def sales_credentials(web_client):
     repo = web_client.app.state.repository
-    repo.create_user(
-        "sales", "小林", PasswordHasher().hash(TEST_SALES_PASSWORD), "sales", True, False,
-    )
+    if repo.get_user_by_username("sales") is None:
+        repo.create_user(
+            "sales",
+            "小林",
+            PasswordHasher().hash(TEST_SALES_PASSWORD),
+            "sales",
+            True,
+            False,
+        )
     return {"username": "sales", "password": TEST_SALES_PASSWORD}
 
 
 @pytest.fixture
-def authenticated_sales_client(web_client, sales_credentials):
-    _login(web_client, sales_credentials["username"], sales_credentials["password"])
-    return web_client
+def authenticated_sales_client(web_settings):
+    with TestClient(create_app(web_settings)) as client:
+        repo = client.app.state.repository
+        if repo.get_user_by_username("sales") is None:
+            repo.create_user(
+                "sales",
+                "小林",
+                PasswordHasher().hash(TEST_SALES_PASSWORD),
+                "sales",
+                True,
+                False,
+            )
+        _login(client, "sales", TEST_SALES_PASSWORD)
+        yield client
 
 
 @pytest.fixture

@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}销售用户 · 管理员 · 叉路{% endblock %}
+
+{% block content %}
+  <h1>销售用户</h1>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if temporary_password %}
+    <section role="status" aria-labelledby="temporary-password-title">
+      <h2 id="temporary-password-title">临时密码（仅显示一次）</h2>
+      <code id="temporary-password">{{ temporary_password }}</code>
+      <p>请立即安全地交给销售；下次刷新后不会再次显示。</p>
+    </section>
+  {% endif %}
+
+  <section aria-labelledby="create-user-title">
+    <h2 id="create-user-title">创建销售账号</h2>
+    <form method="post" action="/admin/users">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="username">用户名</label>
+      <input id="username" name="username" type="text" required>
+      <label for="display-name">显示名称</label>
+      <input id="display-name" name="display_name" type="text" required>
+      <button type="submit">创建销售账号</button>
+    </form>
+  </section>
+
+  <section aria-labelledby="user-list-title">
+    <h2 id="user-list-title">账号列表</h2>
+    <ul>
+      {% for account in users %}
+        <li>
+          {{ account.display_name }} · {{ account.username }} · {{ account.role }} ·
+          {{ "已启用" if account.enabled else "已停用" }}
+          {% if account.role == "sales" %}
+            <form method="post" action="/admin/users/{{ account.id }}/toggle">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit">{{ "停用" if account.enabled else "启用" }}</button>
+            </form>
+            <form method="post" action="/admin/users/{{ account.id }}/reset-password">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit">重置临时密码</button>
+            </form>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endblock %}

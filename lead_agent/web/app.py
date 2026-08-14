@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from html import escape
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import Response
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 from ..auth import AuthService
+from ..crawl_manager import CrawlManager
+from ..policy import validate_public_seed_url
 from ..repository import LeadRepository
 from .config import WebSettings, load_settings
-from .dependencies import csrf_token, require_admin
+from .routes.admin import router as admin_router
 from .routes.auth import router as auth_router
 from .routes.sales import router as sales_router
 
@@ -29,8 +30,11 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             settings.bootstrap_admin_username,
             settings.bootstrap_admin_password,
         )
+        crawl_manager = CrawlManager(repository)
+        crawl_manager.mark_stale_crawls_failed()
         app.state.repository = repository
         app.state.auth_service = auth_service
+        app.state.crawl_manager = crawl_manager
         yield
 
     app = FastAPI(title="叉路 · AGV 销售获客", lifespan=lifespan)
@@ -38,6 +42,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     app.state.templates = Jinja2Templates(
         directory=Path(__file__).parent / "templates"
     )
+    app.state.seed_url_validator = validate_public_seed_url
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.session_secret,
@@ -47,6 +52,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     )
     app.include_router(auth_router)
     app.include_router(sales_router)
+    app.include_router(admin_router)
 
     @app.exception_handler(403)
     def forbidden(request: Request, exc: HTTPException) -> Response:
@@ -61,20 +67,4 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/admin/users", response_class=HTMLResponse)
-    def admin_users(request: Request) -> HTMLResponse:
-        user = require_admin(request)
-        return _placeholder_page("用户管理", user["display_name"], csrf_token(request))
-
     return app
-
-
-def _placeholder_page(title: str, display_name: str, token: str) -> HTMLResponse:
-    return HTMLResponse(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
-        f"<title>{escape(title)}</title></head><body><main><h1>{escape(title)}</h1>"
-        f"<p>你好，{escape(str(display_name))}</p>"
-        '<form method="post" action="/logout">'
-        f'<input type="hidden" name="csrf_token" value="{escape(token)}">'
-        '<button type="submit">退出登录</button></form></main></body></html>'
-    )

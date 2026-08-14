@@ -42,4 +42,5 @@ where = ["."]
   "templates/*.html",
   "templates/errors/*.html",
   "templates/partials/*.html",
+  "templates/admin/*.html",
 ]

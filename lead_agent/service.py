@@ -23,6 +23,7 @@ class AgentReport:
     skipped_urls: int = 0
     failures: int = 0
     matches: list[dict[str, Any]] | None = None
+    failure_messages: list[str] | None = None
 
 
 class LeadAgent:
@@ -65,7 +66,15 @@ class LeadAgent:
                 evidence.company_key = str(key)
                 self.repository.add_evidence(evidence)
         matches = self.search(query_text)
-        return AgentReport(query, len(result.pages), len(saved_keys), len(result.skipped_urls), len(result.failures), matches)
+        return AgentReport(
+            query=query,
+            crawled_pages=len(result.pages),
+            saved_companies=len(saved_keys),
+            skipped_urls=len(result.skipped_urls),
+            failures=len(result.failures),
+            matches=matches,
+            failure_messages=list(result.failures),
+        )
 
     def search(
         self,

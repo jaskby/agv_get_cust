@@ -12,6 +12,10 @@ from .migrations import apply_migrations
 from .models import Activity, Company, Evidence, dataclass_dict, utc_now
 
 
+class ActiveCrawlRunError(RuntimeError):
+    """Raised when persistence already contains an active crawl run."""
+
+
 class LeadRepository:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -473,6 +477,15 @@ class LeadRepository:
             ).fetchone()
             return dict(row) if row is not None else None
 
+    def get_user_by_display_name(self, display_name: str) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM users WHERE display_name = ?",
+                (display_name,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
     def list_users(self) -> list[dict[str, Any]]:
         self.initialize()
         with self._connect() as db:
@@ -502,6 +515,28 @@ class LeadRepository:
                 SET password_hash = ?, must_change_password = ?, updated_at = ?
                 WHERE id = ?""",
                 (password_hash, int(must_change_password), utc_now(), user_id),
+            )
+
+    def reset_user_password(
+        self,
+        user_id: int,
+        password_hash: str,
+        revoked_at: datetime | str,
+    ) -> None:
+        revoked_at_text = _timestamp(revoked_at)
+        with self.transaction() as db:
+            cursor = db.execute(
+                """UPDATE users SET
+                    password_hash = ?, must_change_password = 1, updated_at = ?
+                WHERE id = ?""",
+                (password_hash, revoked_at_text, user_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(user_id)
+            db.execute(
+                """UPDATE auth_sessions SET revoked_at = ?
+                WHERE user_id = ? AND revoked_at IS NULL""",
+                (revoked_at_text, user_id),
             )
 
     def rotate_password_and_sessions(
@@ -703,6 +738,438 @@ class LeadRepository:
                 (_timestamp(now),),
             )
             return int(cursor.rowcount)
+
+    def create_crawl_source(
+        self,
+        name: str,
+        url: str,
+        source_type: str,
+        created_by_user_id: int,
+        enabled: bool = True,
+    ) -> int:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """INSERT INTO crawl_sources(
+                    name, url, source_type, enabled, created_by_user_id,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    name,
+                    url,
+                    source_type,
+                    int(enabled),
+                    created_by_user_id,
+                    utc_now(),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def update_crawl_source(
+        self,
+        source_id: int,
+        name: str,
+        url: str,
+        source_type: str,
+    ) -> None:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """UPDATE crawl_sources
+                SET name = ?, url = ?, source_type = ?, updated_at = ?
+                WHERE id = ?""",
+                (name, url, source_type, utc_now(), source_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(source_id)
+
+    def get_crawl_source(self, source_id: int) -> dict[str, Any]:
+        self.initialize()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM crawl_sources WHERE id = ?",
+                (source_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(source_id)
+            return dict(row)
+
+    def list_crawl_sources(
+        self,
+        source_ids: Iterable[int] | None = None,
+        enabled_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        ids = _company_ids(source_ids)
+        if source_ids is not None and not ids:
+            return []
+        clauses: list[str] = []
+        params: list[Any] = []
+        if ids:
+            clauses.append(f"id IN ({','.join('?' for _ in ids)})")
+            params.extend(ids)
+        if enabled_only:
+            clauses.append("enabled = 1")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as db:
+            rows = [
+                dict(row)
+                for row in db.execute(
+                    f"SELECT * FROM crawl_sources {where} ORDER BY id",
+                    params,
+                ).fetchall()
+            ]
+        if ids:
+            order = {source_id: index for index, source_id in enumerate(ids)}
+            rows.sort(key=lambda row: order[int(row["id"])])
+        return rows
+
+    def set_crawl_source_enabled(self, source_id: int, enabled: bool) -> None:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """UPDATE crawl_sources
+                SET enabled = ?, updated_at = ?
+                WHERE id = ?""",
+                (int(enabled), utc_now(), source_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(source_id)
+
+    def create_crawl_run(
+        self,
+        requested_by_user_id: int,
+        source_ids: Iterable[int],
+    ) -> int:
+        del source_ids  # Sources are represented by their failure rows in version 1.
+        self.initialize()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            active = db.execute(
+                "SELECT id FROM crawl_runs WHERE status = 'running' LIMIT 1"
+            ).fetchone()
+            if active is not None:
+                raise ActiveCrawlRunError(int(active["id"]))
+            cursor = db.execute(
+                """INSERT INTO crawl_runs(
+                    started_at, status, requested_by_user_id
+                ) VALUES (?, 'running', ?)""",
+                (utc_now(), requested_by_user_id),
+            )
+            return int(cursor.lastrowid)
+
+    def finish_crawl_run(
+        self,
+        run_id: int,
+        status: str,
+        pages_seen: int,
+        pages_saved: int,
+        pages_skipped: int,
+        failures: int,
+        message: str,
+    ) -> None:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """UPDATE crawl_runs SET
+                    finished_at = ?, status = ?, pages_seen = ?, pages_saved = ?,
+                    pages_skipped = ?, failures = ?, message = ?
+                WHERE id = ?""",
+                (
+                    utc_now(),
+                    status,
+                    max(0, int(pages_seen)),
+                    max(0, int(pages_saved)),
+                    max(0, int(pages_skipped)),
+                    max(0, int(failures)),
+                    message,
+                    run_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(run_id)
+
+    def get_crawl_run(self, run_id: int) -> dict[str, Any]:
+        self.initialize()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM crawl_runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(run_id)
+            return dict(row)
+
+    def list_crawl_runs(self, limit: int = 50) -> list[dict[str, Any]]:
+        self.initialize()
+        safe_limit = max(1, min(500, int(limit)))
+        with self._connect() as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT * FROM crawl_runs
+                    ORDER BY started_at DESC, id DESC LIMIT ?""",
+                    (safe_limit,),
+                ).fetchall()
+            ]
+
+    def add_crawl_failure(
+        self,
+        run_id: int,
+        source_id: int | None,
+        url: str,
+        error: str,
+    ) -> int:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """INSERT INTO crawl_failures(
+                    crawl_run_id, source_id, url, error
+                ) VALUES (?, ?, ?, ?)""",
+                (run_id, source_id, url, error),
+            )
+            return int(cursor.lastrowid)
+
+    def list_crawl_failures(self, run_id: int) -> list[dict[str, Any]]:
+        self.initialize()
+        with self._connect() as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT * FROM crawl_failures
+                    WHERE crawl_run_id = ? ORDER BY id""",
+                    (run_id,),
+                ).fetchall()
+            ]
+
+    def mark_stale_crawls_failed(
+        self,
+        message: str = "服务重启，任务未完成",
+    ) -> int:
+        self.initialize()
+        with self._connect() as db:
+            cursor = db.execute(
+                """UPDATE crawl_runs
+                SET status = 'failed', finished_at = ?, message = ?
+                WHERE status = 'running'""",
+                (utc_now(), message),
+            )
+            return int(cursor.rowcount)
+
+    def assign_company(
+        self,
+        company_id: int,
+        user_id: int,
+        db: sqlite3.Connection | None = None,
+    ) -> None:
+        if db is None:
+            with self.transaction() as transaction_db:
+                self.assign_company(company_id, user_id, transaction_db)
+            return
+        user = db.execute(
+            """SELECT role, enabled FROM users WHERE id = ?""",
+            (user_id,),
+        ).fetchone()
+        if user is None or not bool(user["enabled"]) or user["role"] not in {
+            "sales",
+            "admin",
+        }:
+            raise ValueError("负责人必须是已启用的销售或管理员")
+        cursor = db.execute(
+            """UPDATE companies
+            SET assigned_user_id = ?, updated_at = ?
+            WHERE id = ?""",
+            (user_id, utc_now(), company_id),
+        )
+        if cursor.rowcount != 1:
+            raise KeyError(company_id)
+
+    def verify_company(
+        self,
+        company_id: int,
+        db: sqlite3.Connection | None = None,
+    ) -> None:
+        if db is None:
+            with self.transaction() as transaction_db:
+                self.verify_company(company_id, transaction_db)
+            return
+        timestamp = utc_now()
+        cursor = db.execute(
+            """UPDATE companies
+            SET verification_status = 'verified', updated_at = ?
+            WHERE id = ?""",
+            (timestamp, company_id),
+        )
+        if cursor.rowcount != 1:
+            raise KeyError(company_id)
+        self.insert_activity_in_transaction(
+            db,
+            {
+                "company_id": company_id,
+                "activity_type": "company_verified",
+                "result": "管理员已核验企业公开信息",
+                "activity_at": timestamp,
+            },
+        )
+
+    def merge_company(
+        self,
+        duplicate_id: int,
+        keep_id: int,
+        admin_user_id: int,
+        reason: str,
+    ) -> None:
+        normalized_reason = reason.strip()
+        if duplicate_id == keep_id:
+            raise ValueError("重复项和保留项不能是同一企业")
+        if not normalized_reason:
+            raise ValueError("请填写合并原因")
+        with self.transaction() as db:
+            admin = db.execute(
+                """SELECT role, enabled FROM users WHERE id = ?""",
+                (admin_user_id,),
+            ).fetchone()
+            if (
+                admin is None
+                or admin["role"] != "admin"
+                or not bool(admin["enabled"])
+            ):
+                raise ValueError("只有已启用的管理员可以合并企业")
+            companies = db.execute(
+                "SELECT id FROM companies WHERE id IN (?, ?)",
+                (duplicate_id, keep_id),
+            ).fetchall()
+            if len(companies) != 2:
+                missing_id = (
+                    duplicate_id
+                    if not any(int(row["id"]) == duplicate_id for row in companies)
+                    else keep_id
+                )
+                raise KeyError(missing_id)
+
+            db.execute(
+                """INSERT OR IGNORE INTO company_tags(company_id, tag)
+                SELECT ?, tag FROM company_tags WHERE company_id = ?""",
+                (keep_id, duplicate_id),
+            )
+            db.execute(
+                "DELETE FROM company_tags WHERE company_id = ?",
+                (duplicate_id,),
+            )
+            db.execute(
+                """INSERT OR IGNORE INTO evidences(
+                    company_id, page_url, page_title, evidence_type,
+                    matched_terms_json, excerpt, collected_at
+                )
+                SELECT ?, page_url, page_title, evidence_type,
+                    matched_terms_json, excerpt, collected_at
+                FROM evidences WHERE company_id = ?""",
+                (keep_id, duplicate_id),
+            )
+            db.execute(
+                "DELETE FROM evidences WHERE company_id = ?",
+                (duplicate_id,),
+            )
+            db.execute(
+                "UPDATE activities SET company_id = ? WHERE company_id = ?",
+                (keep_id, duplicate_id),
+            )
+            timestamp = utc_now()
+            db.execute(
+                """UPDATE companies SET
+                    duplicate_of_id = ?, sales_stage = 'invalid', updated_at = ?
+                WHERE id = ?""",
+                (keep_id, timestamp, duplicate_id),
+            )
+            first_id, second_id = sorted((duplicate_id, keep_id))
+            db.execute(
+                """UPDATE duplicate_candidates
+                SET status = 'merged', updated_at = ?
+                WHERE company_id = ? AND candidate_company_id = ?""",
+                (timestamp, first_id, second_id),
+            )
+            self.insert_activity_in_transaction(
+                db,
+                {
+                    "company_id": keep_id,
+                    "user_id": admin_user_id,
+                    "activity_type": "company_merged",
+                    "result": "已合并重复企业",
+                    "notes": (
+                        f"重复企业 ID {duplicate_id} 已合并；原因：{normalized_reason}"
+                    ),
+                    "activity_at": timestamp,
+                },
+            )
+
+    def list_duplicate_candidates(
+        self,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        where = "WHERE candidates.status = ?" if status is not None else ""
+        params: tuple[Any, ...] = (status,) if status is not None else ()
+        with self._connect() as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    f"""SELECT candidates.*,
+                    companies.name AS company_name,
+                    possible_duplicate.name AS candidate_company_name
+                    FROM duplicate_candidates AS candidates
+                    JOIN companies ON companies.id = candidates.company_id
+                    JOIN companies AS possible_duplicate
+                        ON possible_duplicate.id = candidates.candidate_company_id
+                    {where}
+                    ORDER BY candidates.created_at, candidates.id""",
+                    params,
+                ).fetchall()
+            ]
+
+    def dismiss_duplicate_candidate(
+        self,
+        candidate_id: int,
+        admin_user_id: int,
+    ) -> None:
+        with self.transaction() as db:
+            admin = db.execute(
+                "SELECT role, enabled FROM users WHERE id = ?",
+                (admin_user_id,),
+            ).fetchone()
+            if (
+                admin is None
+                or admin["role"] != "admin"
+                or not bool(admin["enabled"])
+            ):
+                raise ValueError("只有已启用的管理员可以处理重复候选")
+            candidate = db.execute(
+                "SELECT * FROM duplicate_candidates WHERE id = ?",
+                (candidate_id,),
+            ).fetchone()
+            if candidate is None:
+                raise KeyError(candidate_id)
+            if candidate["status"] != "open":
+                raise ValueError("该重复候选已经处理")
+            timestamp = utc_now()
+            db.execute(
+                """UPDATE duplicate_candidates
+                SET status = 'dismissed', updated_at = ? WHERE id = ?""",
+                (timestamp, candidate_id),
+            )
+            self.insert_activity_in_transaction(
+                db,
+                {
+                    "company_id": int(candidate["company_id"]),
+                    "user_id": admin_user_id,
+                    "activity_type": "duplicate_dismissed",
+                    "result": "管理员确认不是同一企业",
+                    "notes": (
+                        "重复候选企业 ID "
+                        f"{int(candidate['candidate_company_id'])}：不是同一企业"
+                    ),
+                    "activity_at": timestamp,
+                },
+            )
 
     def record_crawl_run(self, values: dict[str, Any]) -> int:
         with self._connect() as db:
