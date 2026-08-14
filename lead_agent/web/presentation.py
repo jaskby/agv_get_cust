@@ -26,18 +26,18 @@ def normalize_public_phone(value: object) -> str:
         return ""
     first = _PHONE_SEPARATOR.split(raw, maxsplit=1)[0].strip()
     normalized = _PHONE_FORMATTING.sub("", first)
-    if normalized.startswith("+"):
-        if not re.fullmatch(r"\+\d+", normalized):
-            return ""
-        digits = normalized[1:]
-        return normalized if len(digits) >= 7 else ""
-    if not normalized.isdigit() or len(normalized) < 7:
+    if not re.fullmatch(r"\+?[0-9]+", normalized):
         return ""
-    if normalized.startswith("0"):
-        return f"+86{normalized[1:]}"
-    if len(normalized) == 11:
-        return f"+86{normalized}"
-    return normalized
+    if normalized.startswith("+"):
+        dial_value = normalized
+    elif normalized.startswith("0"):
+        dial_value = f"+86{normalized[1:]}"
+    elif len(normalized) == 11:
+        dial_value = f"+86{normalized}"
+    else:
+        dial_value = normalized
+    digit_count = len(dial_value.removeprefix("+"))
+    return dial_value if 7 <= digit_count <= 15 else ""
 
 
 def format_local_datetime(value: object) -> str:

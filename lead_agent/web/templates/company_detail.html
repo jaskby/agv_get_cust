@@ -92,14 +92,17 @@
           <p>
             <label for="stage">客户阶段</label>
             <select id="stage" name="stage" required>
-              {% for value, label in [("pending", "待联系"), ("contacted", "已联系"), ("interested", "有意向"), ("quoting", "报价中"), ("won", "已成交"), ("deferred", "暂缓"), ("invalid", "无效客户")] %}
-                <option value="{{ value }}"{% if company.sales_stage == value %} selected{% endif %}>{{ label }}</option>
+              {% if followup_values.stage and followup_values.stage not in sales_stages %}
+                <option value="{{ followup_values.stage }}" selected>未识别阶段：{{ followup_values.stage }}</option>
+              {% endif %}
+              {% for value, label in sales_stages.items() %}
+                <option value="{{ value }}"{% if followup_values.stage == value %} selected{% endif %}>{{ label }}</option>
               {% endfor %}
             </select>
           </p>
-          <p><label for="result">跟进结果</label><input id="result" name="result" type="text"></p>
-          <p><label for="notes">备注</label><textarea id="notes" name="notes"></textarea></p>
-          <p><label for="next-action-at">下次行动时间（上海时间）</label><input id="next-action-at" name="next_action_at" type="datetime-local"></p>
+          <p><label for="result">跟进结果</label><input id="result" name="result" type="text" value="{{ followup_values.result }}"></p>
+          <p><label for="notes">备注</label><textarea id="notes" name="notes">{{ followup_values.notes }}</textarea></p>
+          <p><label for="next-action-at">下次行动时间（上海时间）</label><input id="next-action-at" name="next_action_at" type="datetime-local" value="{{ followup_values.next_action_at }}"></p>
           <button type="submit">保存跟进</button>
         </form>
       {% endif %}

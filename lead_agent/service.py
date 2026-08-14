@@ -26,7 +26,17 @@ class AgentReport:
 
 
 class LeadAgent:
-    def __init__(self, db_path: str | Path):
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        *,
+        repository: LeadRepository | None = None,
+    ):
+        if repository is not None:
+            self.repository = repository
+            return
+        if db_path is None:
+            raise ValueError("必须提供数据库路径或仓储")
         self.repository = LeadRepository(db_path)
         self.repository.initialize()
 
@@ -66,10 +76,14 @@ class LeadAgent:
     ) -> list[dict[str, Any]]:
         query = parse_query(query_text)
         matches: list[dict[str, Any]] = []
-        for row in self.repository.list_companies():
+        company_rows = self.repository.list_companies()
+        tags_by_company = self.repository.get_tags_for_companies(
+            [int(row["id"]) for row in company_rows]
+        )
+        for row in company_rows:
             if not include_blocked and int(row.get("contact_blocked", 0) or 0):
                 continue
-            tags = self.repository.get_tags(row["id"])
+            tags = tags_by_company.get(int(row["id"]), [])
             if query.matches(row, tags):
                 row["tags"] = tags
                 row["score_breakdown"] = row.pop("score_breakdown_json", "{}")

@@ -13,6 +13,7 @@ from ...query_parser import LeadQuery, parse_query
 from ...service import LeadAgent
 from ..dependencies import csrf_token, require_admin, require_user, validate_csrf
 from ..presentation import (
+    SALES_STAGE_LABELS,
     format_local_datetime,
     normalize_public_phone,
     sales_stage_label,
@@ -93,6 +94,12 @@ def record_followup(
 ) -> Response:
     validate_csrf(request, csrf_value)
     user = require_user(request)
+    followup_values = {
+        "stage": stage,
+        "result": result,
+        "notes": notes,
+        "next_action_at": next_action_at,
+    }
     try:
         SalesPipeline(request.app.state.repository).record_followup(
             company_id=company_id,
@@ -112,9 +119,17 @@ def record_followup(
             company_id,
             f"{error}。请先联系管理员解除安全锁后再安排跟进。",
             400,
+            followup_values,
         )
     except ValidationError as error:
-        return _detail_response(request, user, company_id, str(error), 400)
+        return _detail_response(
+            request,
+            user,
+            company_id,
+            str(error),
+            400,
+            followup_values,
+        )
     return _detail_redirect(company_id)
 
 
@@ -186,8 +201,10 @@ def followups(request: Request) -> Response:
 
 @router.get("/exports/leads.csv", response_class=Response)
 def export_leads_csv(request: Request, q: str = "") -> Response:
-    require_user(request)
+    user = require_user(request)
     rows = _export_rows(request, q)
+    if not rows:
+        return _empty_export_response(request, user)
     with TemporaryDirectory(prefix="lead-agent-export-") as directory:
         data = export_csv(rows, f"{directory}/leads.csv").read_bytes()
     return Response(
@@ -199,8 +216,10 @@ def export_leads_csv(request: Request, q: str = "") -> Response:
 
 @router.get("/exports/leads.xlsx", response_class=Response)
 def export_leads_xlsx(request: Request, q: str = "") -> Response:
-    require_user(request)
+    user = require_user(request)
     rows = _export_rows(request, q)
+    if not rows:
+        return _empty_export_response(request, user)
     with TemporaryDirectory(prefix="lead-agent-export-") as directory:
         data = export_xlsx(rows, f"{directory}/leads.xlsx").read_bytes()
     return Response(
@@ -216,6 +235,7 @@ def _detail_response(
     company_id: int,
     error: str = "",
     status_code: int = 200,
+    followup_values: dict[str, str] | None = None,
 ) -> Response:
     repository = request.app.state.repository
     try:
@@ -223,6 +243,13 @@ def _detail_response(
     except KeyError as error:
         raise _missing_company() from error
     company["tel_phone"] = normalize_public_phone(company.get("public_phone"))
+    if followup_values is None:
+        followup_values = {
+            "stage": str(company.get("sales_stage") or ""),
+            "result": "",
+            "notes": "",
+            "next_action_at": "",
+        }
     return request.app.state.templates.TemplateResponse(
         request=request,
         name="company_detail.html",
@@ -234,15 +261,27 @@ def _detail_response(
             "activities": repository.list_activities(company_id),
             "format_datetime": format_local_datetime,
             "error": error,
+            "followup_values": followup_values,
+            "sales_stages": SALES_STAGE_LABELS,
         },
         status_code=status_code,
     )
 
 
+def _empty_export_response(
+    request: Request,
+    user: dict[str, object],
+) -> Response:
+    return request.app.state.templates.TemplateResponse(
+        request=request,
+        name="export_empty.html",
+        context={"user": user, "csrf_token": csrf_token(request)},
+        status_code=400,
+    )
+
+
 def _lead_agent(request: Request) -> LeadAgent:
-    agent = LeadAgent(request.app.state.repository.path)
-    agent.repository = request.app.state.repository
-    return agent
+    return LeadAgent(repository=request.app.state.repository)
 
 
 def _export_rows(request: Request, query_text: str) -> list[dict[str, object]]:

@@ -221,3 +221,57 @@ def test_repository_export_keeps_legacy_scalar_status_and_region_filters(tmp_pat
     rows = repository.export_rows(filters={"status": "qualified", "region": "华东"})
 
     assert [row["name"] for row in rows] == ["旧筛选命中"]
+
+
+def test_repository_export_batches_tags_and_evidence_with_bounded_connections(
+    tmp_path,
+    monkeypatch,
+):
+    repository = LeadRepository(tmp_path / "bounded-export.sqlite3")
+    repository.initialize()
+    company_ids = []
+    for index in range(30):
+        company_id = repository.upsert_company(
+            Company(
+                name=f"批量导出企业{index}",
+                canonical_url=f"https://bounded-export-{index}.example",
+                score=100 - index,
+            )
+        )
+        repository.add_tags(company_id, {"AGV", f"标签{index}"})
+        repository.add_evidence(
+            Evidence(
+                company_key=str(company_id),
+                page_url=f"https://bounded-export-{index}.example/source",
+            )
+        )
+        company_ids.append(company_id)
+
+    connection_count = 0
+    enrichment_selects = []
+    original_connect = repository._connect
+
+    def counted_connect():
+        nonlocal connection_count
+        connection_count += 1
+        connection = original_connect()
+        connection.set_trace_callback(
+            lambda statement: enrichment_selects.append(statement)
+            if statement.lstrip().upper().startswith("SELECT")
+            and any(
+                table in statement.upper()
+                for table in ("COMPANY_TAGS", "EVIDENCES")
+            )
+            else None
+        )
+        return connection
+
+    monkeypatch.setattr(repository, "_connect", counted_connect)
+
+    rows = repository.export_rows(filters={"company_ids": company_ids})
+
+    assert len(rows) == 30
+    assert connection_count <= 4
+    assert len(enrichment_selects) == 2
+    assert rows[0]["tags"]
+    assert rows[0]["source_urls"].endswith("/source")

@@ -1,9 +1,11 @@
 import pytest
 from datetime import datetime, timezone
 from io import BytesIO
+from pathlib import Path
 
 from openpyxl import load_workbook
 
+import lead_agent.web.routes.sales as sales_routes
 from lead_agent.models import Company
 from lead_agent.pipeline import SalesPipeline
 from lead_agent.web.presentation import normalize_public_phone
@@ -46,6 +48,29 @@ def test_non_hx_search_returns_full_companies_page(authenticated_sales_client):
     assert "<!doctype html>" in response.text.lower()
     assert "客户路线" in response.text
     assert "未识别内容" in response.text
+
+
+def test_sales_routes_inject_the_shared_repository_into_lead_agent(
+    authenticated_sales_client,
+    monkeypatch,
+):
+    constructor_calls = []
+
+    class TrackingLeadAgent:
+        def __init__(self, *args, **kwargs):
+            constructor_calls.append((args, kwargs))
+
+        def search(self, *args, **kwargs):
+            return []
+
+    monkeypatch.setattr(sales_routes, "LeadAgent", TrackingLeadAgent)
+
+    response = authenticated_sales_client.get("/companies")
+
+    assert response.status_code == 200
+    assert constructor_calls == [
+        ((), {"repository": authenticated_sales_client.app.state.repository})
+    ]
 
 
 def test_search_reads_back_limit_location_required_and_excluded_filters(
@@ -125,6 +150,11 @@ def test_invalid_company_detail_does_not_offer_a_reminder(
         ("010-88886666，021-12345678", "+861088886666"),
         ("0755-1234567;020-12345678", "+867551234567"),
         ("8888 6666", "88886666"),
+        ("+123456789012345", "+123456789012345"),
+        ("０２１-１２３４５６７８", ""),
+        ("+８６ ２１ １２３４ ５６７８", ""),
+        ("+1234567890123456", ""),
+        ("012345678901234", ""),
         ("021-CALL-NOW", ""),
         ("123456", ""),
         ("javascript:alert(1)", ""),
@@ -474,6 +504,38 @@ def test_followup_validation_error_is_actionable_and_does_not_mutate(
     ) == []
 
 
+def test_followup_validation_preserves_and_escapes_submitted_values(
+    authenticated_sales_client,
+    callable_company_id,
+):
+    response = authenticated_sales_client.post(
+        f"/companies/{callable_company_id}/followups",
+        data={
+            "csrf_token": _csrf(
+                authenticated_sales_client, f"/companies/{callable_company_id}"
+            ),
+            "stage": 'unexpected<script>alert("stage")</script>',
+            "result": '已沟通<script>alert("result")</script>',
+            "notes": '备注<script>alert("notes")</script>',
+            "next_action_at": "2026-08-20T09:30",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "不支持的销售阶段" in response.text
+    assert "<script>" not in response.text
+    assert (
+        'value="unexpected&lt;script&gt;alert(&#34;stage&#34;)&lt;/script&gt;" selected'
+        in response.text
+    )
+    assert (
+        'value="已沟通&lt;script&gt;alert(&#34;result&#34;)&lt;/script&gt;"'
+        in response.text
+    )
+    assert '备注&lt;script&gt;alert(&#34;notes&#34;)&lt;/script&gt;' in response.text
+    assert 'value="2026-08-20T09:30"' in response.text
+
+
 def test_blocked_followup_shows_safety_instruction_without_500(
     authenticated_sales_client, blocked_company_id
 ):
@@ -585,3 +647,56 @@ def test_exports_have_download_headers_and_match_ui_query(
         sheet = load_workbook(BytesIO(response.content), read_only=True).active
         names = [row[0] for row in sheet.iter_rows(min_row=2, values_only=True)]
         assert names == ["AGV目标企业"]
+
+
+@pytest.mark.parametrize(
+    ("path", "exporter_name"),
+    [
+        ("/exports/leads.csv", "export_csv"),
+        ("/exports/leads.xlsx", "export_xlsx"),
+    ],
+)
+def test_empty_export_returns_html_without_creating_or_streaming_file(
+    authenticated_sales_client,
+    monkeypatch,
+    tmp_path,
+    path,
+    exporter_name,
+):
+    temp_directory_created = False
+    exporter_called = False
+
+    class TrackingTemporaryDirectory:
+        def __init__(self, *args, **kwargs):
+            nonlocal temp_directory_created
+            temp_directory_created = True
+
+        def __enter__(self):
+            return str(tmp_path)
+
+        def __exit__(self, *args):
+            return False
+
+    def tracking_exporter(rows, output_path):
+        nonlocal exporter_called
+        exporter_called = True
+        target = Path(output_path)
+        target.write_bytes(b"unexpected export")
+        return target
+
+    monkeypatch.setattr(sales_routes, "TemporaryDirectory", TrackingTemporaryDirectory)
+    monkeypatch.setattr(sales_routes, exporter_name, tracking_exporter)
+
+    response = authenticated_sales_client.get(
+        path,
+        params={"q": "AGV，70分以上"},
+    )
+
+    assert response.status_code == 400
+    assert response.headers["content-type"].startswith("text/html")
+    assert "content-disposition" not in response.headers
+    assert "没有可导出的客户" in response.text
+    assert "调整筛选条件" in response.text
+    assert "联系管理员" in response.text
+    assert temp_directory_created is False
+    assert exporter_called is False

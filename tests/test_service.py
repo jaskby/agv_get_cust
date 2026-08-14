@@ -5,6 +5,7 @@ import lead_agent.service as service
 import pytest
 from lead_agent.config import CrawlConfig, SeedSource
 from lead_agent.models import Company
+from lead_agent.repository import LeadRepository
 from lead_agent.service import LeadAgent
 
 
@@ -17,6 +18,29 @@ def test_agent_crawls_saves_scores_and_searches_without_duplicates(tmp_path, sam
     assert second.saved_companies == 1
     assert len(agent.repository.list_companies()) == 1
     assert agent.search("全国 WMS WCS 立体库", 10)[0]["name"] == "华智智能物流系统有限公司"
+
+
+def test_agent_accepts_repository_injection_without_reinitializing(
+    tmp_path,
+    monkeypatch,
+):
+    repository = LeadRepository(tmp_path / "injected.sqlite3")
+    repository.initialize()
+    initialize_called = False
+
+    def unexpected_initialize():
+        nonlocal initialize_called
+        initialize_called = True
+
+    monkeypatch.setattr(repository, "initialize", unexpected_initialize)
+    try:
+        agent = LeadAgent(repository=repository)
+    except TypeError:
+        agent = None
+
+    assert agent is not None
+    assert agent.repository is repository
+    assert initialize_called is False
 
 
 def test_search_ranks_preferred_industry_and_excludes_blocked(tmp_path):
@@ -64,6 +88,43 @@ def test_search_ranks_preferred_industry_and_excludes_blocked(tmp_path):
 
     included = agent.search("全国AGV，优先汽车行业", include_blocked=True)
     assert [row["id"] for row in included] == [blocked, auto, food]
+
+
+def test_search_batches_tag_reads_with_bounded_connections(tmp_path, monkeypatch):
+    agent = LeadAgent(tmp_path / "bounded-search.sqlite3")
+    for index in range(30):
+        company_id = agent.repository.upsert_company(
+            Company(
+                name=f"批量AGV企业{index}",
+                canonical_url=f"https://bounded-search-{index}.example",
+                score=100 - index,
+            )
+        )
+        agent.repository.add_tags(company_id, {"AGV", f"能力{index}"})
+
+    connection_count = 0
+    tag_selects = []
+    original_connect = agent.repository._connect
+
+    def counted_connect():
+        nonlocal connection_count
+        connection_count += 1
+        connection = original_connect()
+        connection.set_trace_callback(
+            lambda statement: tag_selects.append(statement)
+            if statement.lstrip().upper().startswith("SELECT")
+            and "COMPANY_TAGS" in statement.upper()
+            else None
+        )
+        return connection
+
+    monkeypatch.setattr(agent.repository, "_connect", counted_connect)
+
+    rows = agent.search("AGV", limit=30)
+
+    assert len(rows) == 30
+    assert connection_count <= 3
+    assert len(tag_selects) == 1
 
 
 def test_search_filters_location_stage_and_limit_and_records_unknown_text(tmp_path):

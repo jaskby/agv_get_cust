@@ -239,6 +239,25 @@ class LeadRepository:
         with self._connect() as db:
             return [row[0] for row in db.execute("SELECT tag FROM company_tags WHERE company_id=? ORDER BY tag", (company_id,))]
 
+    def get_tags_for_companies(
+        self,
+        company_ids: Iterable[int],
+    ) -> dict[int, list[str]]:
+        ids = _company_ids(company_ids)
+        tags_by_company = {company_id: [] for company_id in ids}
+        if not ids:
+            return tags_by_company
+        with self._connect() as db:
+            rows = db.execute(
+                f"""SELECT company_id, tag FROM company_tags
+                WHERE company_id IN ({','.join('?' for _ in ids)})
+                ORDER BY company_id, tag""",
+                ids,
+            ).fetchall()
+        for row in rows:
+            tags_by_company[int(row["company_id"])].append(str(row["tag"]))
+        return tags_by_company
+
     def add_evidence(self, evidence: Evidence) -> None:
         with self._connect() as db:
             db.execute(
@@ -253,6 +272,26 @@ class LeadRepository:
         with self._connect() as db:
             rows = db.execute("SELECT * FROM evidences WHERE company_id=? ORDER BY collected_at DESC", (company_id,)).fetchall()
             return [dict(row) for row in rows]
+
+    def list_evidence_for_companies(
+        self,
+        company_ids: Iterable[int],
+    ) -> dict[int, list[dict[str, Any]]]:
+        ids = _company_ids(company_ids)
+        evidence_by_company = {company_id: [] for company_id in ids}
+        if not ids:
+            return evidence_by_company
+        with self._connect() as db:
+            rows = db.execute(
+                f"""SELECT * FROM evidences
+                WHERE company_id IN ({','.join('?' for _ in ids)})
+                ORDER BY company_id, collected_at DESC""",
+                ids,
+            ).fetchall()
+        for row in rows:
+            item = dict(row)
+            evidence_by_company[int(item["company_id"])].append(item)
+        return evidence_by_company
 
     def add_activity(self, activity: Activity) -> None:
         with self._connect() as db:
@@ -762,9 +801,16 @@ class LeadRepository:
             rows.sort(key=lambda row: order[int(row["id"])])
             if limit is not None:
                 rows = rows[:limit]
+        selected_ids = [int(row["id"]) for row in rows]
+        tags_by_company = self.get_tags_for_companies(selected_ids)
+        evidence_by_company = self.list_evidence_for_companies(selected_ids)
         for row in rows:
-            row["tags"] = ", ".join(self.get_tags(row["id"]))
-            row["source_urls"] = "\n".join(item["page_url"] for item in self.list_evidence(row["id"]))
+            company_id = int(row["id"])
+            row["tags"] = ", ".join(tags_by_company.get(company_id, []))
+            row["source_urls"] = "\n".join(
+                item["page_url"]
+                for item in evidence_by_company.get(company_id, [])
+            )
             row["data_use_note"] = "信息来自公开企业页面，需要人工核验，不代表对方已同意营销联系。"
             row.pop("id", None)
         return rows
