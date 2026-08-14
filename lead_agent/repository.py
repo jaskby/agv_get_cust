@@ -691,7 +691,51 @@ class LeadRepository:
                 f"companies.id IN ({','.join('?' for _ in company_ids)})"
             )
             params.extend(company_ids)
+        if filters.get("min_score") is not None:
+            clauses.append("companies.score >= ?")
+            params.append(_bounded_int(filters["min_score"], 0, 100))
+        _add_in_filter(clauses, params, "companies.region", filters.get("regions"))
+        _add_in_filter(clauses, params, "companies.province", filters.get("provinces"))
+        _add_in_filter(clauses, params, "companies.city", filters.get("cities"))
+        _add_in_filter(clauses, params, "companies.sales_stage", filters.get("stages"))
+        _add_not_in_filter(
+            clauses,
+            params,
+            "companies.sales_stage",
+            filters.get("exclude_stages"),
+        )
+        for tag in _text_filter_values(filters.get("required_tags")):
+            clauses.append(
+                """EXISTS (SELECT 1 FROM company_tags AS required_tag
+                WHERE required_tag.company_id = companies.id
+                    AND required_tag.tag = ?)"""
+            )
+            params.append(tag)
+        excluded_tags = _text_filter_values(filters.get("exclude_tags"))
+        if excluded_tags:
+            clauses.append(
+                f"""NOT EXISTS (SELECT 1 FROM company_tags AS excluded_tag
+                WHERE excluded_tag.company_id = companies.id
+                    AND excluded_tag.tag IN ({','.join('?' for _ in excluded_tags)}))"""
+            )
+            params.extend(excluded_tags)
+        if filters.get("status"):
+            clauses.append("companies.status = ?")
+            params.append(str(filters["status"]).strip())
+        if filters.get("region"):
+            clauses.append("companies.region = ?")
+            params.append(str(filters["region"]).strip())
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        limit = (
+            _bounded_int(filters["limit"], 0, 500)
+            if "limit" in filters
+            else None
+        )
+        sql_limit = ""
+        query_params = list(params)
+        if limit is not None and not company_ids:
+            sql_limit = "LIMIT ?"
+            query_params.append(limit)
         with self._connect() as db:
             rows = [
                 dict(row)
@@ -708,13 +752,16 @@ class LeadRepository:
                     LEFT JOIN users ON users.id = companies.assigned_user_id
                     {where}
                     ORDER BY companies.score DESC, companies.updated_at DESC,
-                        companies.id ASC""",
-                    params,
+                        companies.id ASC
+                    {sql_limit}""",
+                    query_params,
                 ).fetchall()
             ]
         if company_ids:
             order = {company_id: index for index, company_id in enumerate(company_ids)}
             rows.sort(key=lambda row: order[int(row["id"])])
+            if limit is not None:
+                rows = rows[:limit]
         for row in rows:
             row["tags"] = ", ".join(self.get_tags(row["id"]))
             row["source_urls"] = "\n".join(item["page_url"] for item in self.list_evidence(row["id"]))
@@ -754,3 +801,54 @@ def _company_ids(values: object) -> list[int]:
         if company_id not in result:
             result.append(company_id)
     return result
+
+
+def _text_filter_values(values: object) -> list[str]:
+    if values is None:
+        return []
+    if isinstance(values, str):
+        candidates = [values]
+    elif isinstance(values, Iterable) and not isinstance(values, Mapping):
+        candidates = list(values)
+    else:
+        return []
+    result: list[str] = []
+    for value in candidates:
+        text = str(value).strip()
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def _add_in_filter(
+    clauses: list[str],
+    params: list[Any],
+    column: str,
+    values: object,
+) -> None:
+    accepted = _text_filter_values(values)
+    if not accepted:
+        return
+    clauses.append(f"{column} IN ({','.join('?' for _ in accepted)})")
+    params.extend(accepted)
+
+
+def _add_not_in_filter(
+    clauses: list[str],
+    params: list[Any],
+    column: str,
+    values: object,
+) -> None:
+    excluded = _text_filter_values(values)
+    if not excluded:
+        return
+    clauses.append(f"{column} NOT IN ({','.join('?' for _ in excluded)})")
+    params.extend(excluded)
+
+
+def _bounded_int(value: object, minimum: int, maximum: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = minimum
+    return max(minimum, min(maximum, parsed))

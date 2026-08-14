@@ -12,7 +12,11 @@ from ...pipeline import ContactBlockedError, SalesPipeline, ValidationError
 from ...query_parser import LeadQuery, parse_query
 from ...service import LeadAgent
 from ..dependencies import csrf_token, require_admin, require_user, validate_csrf
-from ..presentation import format_local_datetime, normalize_public_phone
+from ..presentation import (
+    format_local_datetime,
+    normalize_public_phone,
+    sales_stage_label,
+)
 
 
 router = APIRouter()
@@ -285,4 +289,5 @@ def _companies_context(
         "query": query,
         "filters": query.as_filters(),
         "companies": companies,
+        "stage_label": sales_stage_label,
     }

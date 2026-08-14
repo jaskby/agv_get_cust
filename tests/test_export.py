@@ -4,6 +4,7 @@ from openpyxl import load_workbook
 
 from lead_agent.export import EXPORT_COLUMNS, export_csv, export_xlsx
 from lead_agent.models import Company, Evidence
+from lead_agent.query_parser import LeadQuery
 from lead_agent.repository import LeadRepository
 
 
@@ -125,14 +126,14 @@ def test_repository_export_uses_matched_ids_and_excludes_blocked_by_default(tmp_
         )
 
     rows = repository.export_rows(
-        filters={"company_ids": [target_id, blocked_id]}
+        filters={"company_ids": [blocked_id, target_id]}
     )
     rows_with_blocked = repository.export_rows(
-        filters={"company_ids": [target_id, blocked_id]}, include_blocked=True
+        filters={"company_ids": [blocked_id, target_id]}, include_blocked=True
     )
 
     assert [row["name"] for row in rows] == ["目标企业"]
-    assert {row["name"] for row in rows_with_blocked} == {"目标企业", "安全锁企业"}
+    assert [row["name"] for row in rows_with_blocked] == ["安全锁企业", "目标企业"]
     assert rows[0]["assigned_user"] == "小林"
     assert rows[0]["sales_stage"] == "interested"
     assert rows[0]["tags"] == "AGV, 汽车"
@@ -140,3 +141,83 @@ def test_repository_export_uses_matched_ids_and_excludes_blocked_by_default(tmp_
     assert rows[0]["score_breakdown_json"] == '{"capability": 40}'
     assert "contact_blocked" not in rows[0]
     assert "password_hash" not in rows[0]
+
+
+def test_repository_export_applies_standard_lead_query_filters(tmp_path):
+    repository = LeadRepository(tmp_path / "query-filters.sqlite3")
+    repository.initialize()
+    company_ids = {}
+    specs = [
+        ("合格甲", 90, "华东", "江苏", "苏州", "interested", {"AGV", "WMS"}, False),
+        ("合格乙", 80, "华东", "江苏", "苏州", "interested", {"AGV", "WMS"}, False),
+        ("安全锁合格", 95, "华东", "江苏", "苏州", "interested", {"AGV", "WMS"}, True),
+        ("缺少标签", 99, "华东", "江苏", "苏州", "interested", {"AGV"}, False),
+        ("命中排除标签", 99, "华东", "江苏", "苏州", "interested", {"AGV", "WMS", "无人叉车"}, False),
+        ("错误地区", 99, "华南", "广东", "深圳", "interested", {"AGV", "WMS"}, False),
+        ("错误省份", 99, "华东", "浙江", "苏州", "interested", {"AGV", "WMS"}, False),
+        ("错误城市", 99, "华东", "江苏", "南京", "interested", {"AGV", "WMS"}, False),
+        ("错误阶段", 99, "华东", "江苏", "苏州", "pending", {"AGV", "WMS"}, False),
+        ("排除阶段", 99, "华东", "江苏", "苏州", "won", {"AGV", "WMS"}, False),
+        ("低评分", 60, "华东", "江苏", "苏州", "interested", {"AGV", "WMS"}, False),
+    ]
+    for index, (name, score, region, province, city, stage, tags, blocked) in enumerate(specs):
+        company_id = repository.upsert_company(
+            Company(
+                name=name,
+                canonical_url=f"https://query-{index}.example",
+                score=score,
+                region=region,
+                province=province,
+                city=city,
+            )
+        )
+        repository.add_tags(company_id, tags)
+        repository.set_contact_blocked(company_id, blocked)
+        company_ids[name] = company_id
+        with repository.transaction() as db:
+            db.execute(
+                "UPDATE companies SET sales_stage = ? WHERE id = ?",
+                (stage, company_id),
+            )
+
+    query = LeadQuery(
+        raw_query="",
+        required_tags={"AGV", "WMS"},
+        preferred_industries={"汽车"},
+        regions={"华东"},
+        provinces={"江苏"},
+        cities={"苏州"},
+        stages={"interested", "won"},
+        exclude_stages={"won"},
+        exclude_tags={"无人叉车"},
+        min_score=70,
+        nationwide=True,
+        limit=2,
+    )
+
+    rows = repository.export_rows(filters=query.as_filters())
+    rows_with_blocked = repository.export_rows(
+        filters=query.as_filters(), include_blocked=True
+    )
+
+    assert [row["name"] for row in rows] == ["合格甲", "合格乙"]
+    assert [row["name"] for row in rows_with_blocked] == ["安全锁合格", "合格甲"]
+    assert repository.export_rows(filters={**query.as_filters(), "limit": 0}) == []
+
+
+def test_repository_export_keeps_legacy_scalar_status_and_region_filters(tmp_path):
+    repository = LeadRepository(tmp_path / "legacy-filters.sqlite3")
+    repository.initialize()
+    matching_id = repository.upsert_company(
+        Company(name="旧筛选命中", canonical_url="https://legacy-match.example", region="华东")
+    )
+    other_id = repository.upsert_company(
+        Company(name="旧筛选排除", canonical_url="https://legacy-other.example", region="华南")
+    )
+    with repository.transaction() as db:
+        db.execute("UPDATE companies SET status = 'qualified' WHERE id = ?", (matching_id,))
+        db.execute("UPDATE companies SET status = 'qualified' WHERE id = ?", (other_id,))
+
+    rows = repository.export_rows(filters={"status": "qualified", "region": "华东"})
+
+    assert [row["name"] for row in rows] == ["旧筛选命中"]

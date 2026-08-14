@@ -48,6 +48,23 @@ def test_non_hx_search_returns_full_companies_page(authenticated_sales_client):
     assert "未识别内容" in response.text
 
 
+def test_search_reads_back_limit_location_required_and_excluded_filters(
+    authenticated_sales_client,
+):
+    response = authenticated_sales_client.get(
+        "/companies/search",
+        params={"q": "找25家江苏AGV，排除无人叉车，排除已成交"},
+        headers={"HX-Request": "true"},
+    )
+
+    assert response.status_code == 200
+    assert "最多25家" in response.text
+    assert "江苏" in response.text
+    assert "AGV" in response.text
+    assert "排除无人叉车" in response.text
+    assert "排除已成交" in response.text
+
+
 def test_blocked_company_has_no_phone_link(
     authenticated_sales_client, blocked_company_id
 ):
@@ -161,6 +178,43 @@ def test_sales_user_cannot_unblock_company(
         ("unblock", "unblock_contact"),
     ],
 )
+def test_anonymous_post_with_valid_csrf_redirects_before_pipeline(
+    web_client,
+    monkeypatch,
+    suffix,
+    pipeline_method,
+):
+    called = False
+
+    def mutation(*args, **kwargs):
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(SalesPipeline, pipeline_method, mutation)
+    response = web_client.post(
+        f"/companies/999/{suffix}",
+        data={
+            "csrf_token": _csrf(web_client),
+            "stage": "contacted",
+            "result": "已接通",
+            "reason": "测试原因",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    assert called is False
+
+
+@pytest.mark.parametrize(
+    ("suffix", "pipeline_method"),
+    [
+        ("followups", "record_followup"),
+        ("block", "block_contact"),
+        ("unblock", "unblock_contact"),
+    ],
+)
 @pytest.mark.parametrize("csrf_value", [None, "incorrect-token"])
 def test_post_rejects_bad_csrf_before_pipeline(
     authenticated_sales_client,
@@ -264,6 +318,138 @@ def test_admin_unblock_success_uses_pipeline_and_redirects_to_detail(
     assert response.status_code == 303
     assert response.headers["location"] == f"/companies/{company_id}"
     assert repository.get_company(company_id)["contact_blocked"] == 0
+
+
+@pytest.mark.parametrize("suffix", ["followups", "block"])
+def test_authenticated_sales_post_to_missing_company_returns_404(
+    authenticated_sales_client,
+    suffix,
+):
+    response = authenticated_sales_client.post(
+        f"/companies/999999/{suffix}",
+        data={
+            "csrf_token": _csrf(authenticated_sales_client, "/app"),
+            "stage": "contacted",
+            "result": "已接通",
+            "reason": "客户要求停止联系",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 404
+    assert "客户不存在" in response.text
+
+
+def test_admin_unblock_missing_company_returns_404(authenticated_admin_client):
+    response = authenticated_admin_client.post(
+        "/companies/999999/unblock",
+        data={
+            "csrf_token": _csrf(authenticated_admin_client, "/app"),
+            "reason": "重新取得许可",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 404
+    assert "客户不存在" in response.text
+
+
+def test_detail_escapes_public_fields_and_uses_only_normalized_tel_value(
+    authenticated_sales_client,
+):
+    repository = authenticated_sales_client.app.state.repository
+    company_id = repository.upsert_company(
+        Company(
+            name='恶意<script>alert("name")</script>',
+            canonical_url="https://escaped.example",
+            description='描述<script>alert("description")</script>',
+            public_phone='021-12345678, <script>alert("phone")</script>',
+        )
+    )
+
+    response = authenticated_sales_client.get(f"/companies/{company_id}")
+
+    assert response.status_code == 200
+    assert "<script>" not in response.text
+    assert "&lt;script&gt;" in response.text
+    assert "&#34;" in response.text
+    assert 'href="tel:+862112345678"' in response.text
+    assert 'href="tel:021-12345678' not in response.text
+
+
+def test_sales_blocked_detail_hides_unblock_form(
+    authenticated_sales_client,
+    blocked_company_id,
+):
+    response = authenticated_sales_client.get(f"/companies/{blocked_company_id}")
+
+    assert response.status_code == 200
+    assert f'action="/companies/{blocked_company_id}/unblock"' not in response.text
+
+
+def test_admin_blocked_detail_shows_unblock_form(authenticated_admin_client):
+    repository = authenticated_admin_client.app.state.repository
+    company_id = repository.upsert_company(
+        Company(name="管理员安全锁客户", canonical_url="https://admin-blocked.example")
+    )
+    repository.set_contact_blocked(company_id, True)
+
+    response = authenticated_admin_client.get(f"/companies/{company_id}")
+
+    assert response.status_code == 200
+    assert f'action="/companies/{company_id}/unblock"' in response.text
+
+
+def test_unblocked_detail_hides_unblock_form(
+    authenticated_sales_client,
+    callable_company_id,
+):
+    response = authenticated_sales_client.get(f"/companies/{callable_company_id}")
+
+    assert response.status_code == 200
+    assert f'action="/companies/{callable_company_id}/unblock"' not in response.text
+
+
+def test_block_requires_reason_without_changing_state(
+    authenticated_sales_client,
+    callable_company_id,
+):
+    response = authenticated_sales_client.post(
+        f"/companies/{callable_company_id}/block",
+        data={
+            "csrf_token": _csrf(
+                authenticated_sales_client, f"/companies/{callable_company_id}"
+            ),
+            "reason": "   ",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "必须填写原因" in response.text
+    assert authenticated_sales_client.app.state.repository.get_company(
+        callable_company_id
+    )["contact_blocked"] == 0
+
+
+def test_admin_unblock_requires_reason_without_changing_state(
+    authenticated_admin_client,
+):
+    repository = authenticated_admin_client.app.state.repository
+    company_id = repository.upsert_company(
+        Company(name="保持安全锁客户", canonical_url="https://keep-blocked.example")
+    )
+    repository.set_contact_blocked(company_id, True)
+    response = authenticated_admin_client.post(
+        f"/companies/{company_id}/unblock",
+        data={
+            "csrf_token": _csrf(authenticated_admin_client, f"/companies/{company_id}"),
+            "reason": "   ",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "必须填写原因" in response.text
+    assert repository.get_company(company_id)["contact_blocked"] == 1
 
 
 def test_followup_validation_error_is_actionable_and_does_not_mutate(

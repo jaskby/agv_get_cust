@@ -14,7 +14,11 @@
         {% for region in filters.regions %}<li>{{ region }}</li>{% endfor %}
         {% for province in filters.provinces %}<li>{{ province }}</li>{% endfor %}
         {% for city in filters.cities %}<li>{{ city }}</li>{% endfor %}
+        {% for stage in filters.stages %}<li>阶段：{{ stage_label(stage) }}</li>{% endfor %}
+        {% for stage in filters.exclude_stages %}<li>排除{{ stage_label(stage) }}</li>{% endfor %}
+        {% for tag in filters.exclude_tags %}<li>排除{{ tag }}</li>{% endfor %}
         {% if filters.min_score %}<li>{{ filters.min_score }} 分以上</li>{% endif %}
+        <li>最多{{ filters.limit }}家</li>
       </ul>
       {% if query.unknown_text %}
         <p class="query-readback__unknown"><strong>未识别内容：</strong>{{ query.unknown_text }}。请人工核对结果，或换成地区、能力、行业、评分等条件。</p>
