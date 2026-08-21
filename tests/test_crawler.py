@@ -237,3 +237,73 @@ def test_access_interstitial_records_failure_without_counting_or_traversing(
     assert len(result.failures) == 1
     assert expected_reason in result.failures[0]
     assert fetched == ["https://public.example/"]
+
+
+@pytest.mark.parametrize(
+    "login_markup",
+    (
+        '<form><input name="account"><input type="password"><button>Continue</button></form>',
+        '<form class="login-form" action="/session"><input name="account"><button>Continue</button></form>',
+    ),
+)
+def test_form_only_login_interstitial_stops_before_extraction_or_traversal(
+    monkeypatch,
+    login_markup,
+):
+    fetched = []
+    crawler = PublicSiteCrawler(
+        CrawlConfig(max_depth=1, max_pages_per_domain=2, delay_seconds=0),
+        url_validator=lambda url: url,
+    )
+    monkeypatch.setattr(
+        "lead_agent.crawler.extract_page",
+        lambda url, html: pytest.fail("login interstitial was extracted"),
+    )
+    html = f'<html><body>{login_markup}<a href="/private">Continue</a></body></html>'
+
+    result = crawler.crawl(
+        [SeedSource("https://public.example/")],
+        fetcher=lambda url, config: fetched.append(url) or html,
+    )
+
+    assert result.pages == []
+    assert len(result.failures) == 1
+    assert "需要登录" in result.failures[0]
+    assert fetched == ["https://public.example/"]
+
+
+@pytest.mark.parametrize(
+    "captcha_markup",
+    (
+        '<div class="g-recaptcha" data-sitekey="public-key"></div>',
+        '<div class="h-captcha" data-sitekey="public-key"></div>',
+        '<div class="cf-turnstile" data-sitekey="public-key"></div>',
+        '<iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe>',
+        '<iframe src="https://newassets.hcaptcha.com/captcha/v1/checkbox"></iframe>',
+        '<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile"></iframe>',
+    ),
+)
+def test_captcha_widget_interstitial_stops_before_extraction_or_traversal(
+    monkeypatch,
+    captcha_markup,
+):
+    fetched = []
+    crawler = PublicSiteCrawler(
+        CrawlConfig(max_depth=1, max_pages_per_domain=2, delay_seconds=0),
+        url_validator=lambda url: url,
+    )
+    monkeypatch.setattr(
+        "lead_agent.crawler.extract_page",
+        lambda url, html: pytest.fail("CAPTCHA interstitial was extracted"),
+    )
+    html = f'<html><body>{captcha_markup}<a href="/private">Continue</a></body></html>'
+
+    result = crawler.crawl(
+        [SeedSource("https://public.example/")],
+        fetcher=lambda url, config: fetched.append(url) or html,
+    )
+
+    assert result.pages == []
+    assert len(result.failures) == 1
+    assert "验证码" in result.failures[0]
+    assert fetched == ["https://public.example/"]

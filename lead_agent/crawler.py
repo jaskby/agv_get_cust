@@ -197,7 +197,13 @@ def _verified_ssl_context() -> ssl.SSLContext:
 
 
 def _access_interstitial_reason(html: str) -> str | None:
-    text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True).casefold()
+    soup = BeautifulSoup(html, "html.parser")
+    if _has_login_structure(soup):
+        return "页面需要登录，已停止采集"
+    if _has_captcha_structure(soup):
+        return "页面要求验证码，已停止采集"
+
+    text = soup.get_text(" ", strip=True).casefold()
     marker_groups = (
         (
             "页面需要登录，已停止采集",
@@ -236,3 +242,43 @@ def _access_interstitial_reason(html: str) -> str | None:
         if any(marker in text for marker in markers):
             return reason
     return None
+
+
+def _has_login_structure(soup: BeautifulSoup) -> bool:
+    if soup.select_one('input[type="password"], input[autocomplete="current-password"]'):
+        return True
+
+    login_markers = ("login", "log-in", "signin", "sign-in", "auth", "session")
+    for form in soup.find_all("form"):
+        attributes = " ".join(
+            " ".join(value) if isinstance(value, list) else str(value)
+            for name in ("id", "class", "name", "action")
+            if (value := form.get(name))
+        ).casefold()
+        if any(marker in attributes for marker in login_markers):
+            return True
+    return False
+
+
+def _has_captcha_structure(soup: BeautifulSoup) -> bool:
+    if soup.select_one(
+        '[data-sitekey], [data-hcaptcha-widget-id], '
+        '[class*="captcha" i], [class*="turnstile" i], '
+        '[id*="captcha" i], [id*="turnstile" i]'
+    ):
+        return True
+
+    iframe_markers = (
+        "recaptcha",
+        "hcaptcha.com",
+        "challenges.cloudflare.com",
+        "funcaptcha",
+        "arkoselabs",
+    )
+    for iframe in soup.find_all("iframe"):
+        attributes = " ".join(
+            str(iframe.get(name, "")) for name in ("src", "title", "name")
+        ).casefold()
+        if any(marker in attributes for marker in iframe_markers):
+            return True
+    return False
