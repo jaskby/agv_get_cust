@@ -782,9 +782,14 @@ time,
   }
 
   .mobile-brand {
+    align-items: flex-start;
     color: var(--surface);
-    display: grid;
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: center;
     line-height: 1.1;
+    min-height: 44px;
+    min-width: 44px;
     text-decoration: none;
   }
 
@@ -946,6 +951,14 @@ time,
     display: block;
     font-size: 0.68rem;
     letter-spacing: 0.06em;
+  }
+
+  .company-name,
+  .company-card-action {
+    align-items: center;
+    display: inline-flex;
+    min-height: 44px;
+    min-width: 44px;
   }
 
   .company-detail dl {

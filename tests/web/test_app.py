@@ -83,6 +83,16 @@ def test_dashboard_uses_local_assets_and_mobile_navigation(
     assert "https://cdn" not in response.text
 
 
+def test_company_result_actions_have_mobile_target_hooks():
+    template = (
+        Path(__file__).parents[2]
+        / "lead_agent/web/templates/partials/company_results.html"
+    ).read_text(encoding="utf-8")
+
+    assert 'class="company-name"' in template
+    assert 'class="company-card-action"' in template
+
+
 def test_static_css_contains_approved_responsive_accessibility_rules(web_client):
     css = web_client.get("/static/css/app.css")
 

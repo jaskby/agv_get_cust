@@ -34,7 +34,7 @@
         <td data-label="地区">{{ company.region or "待核验" }}{% if company.city %} · {{ company.city }}{% endif %}</td>
         <td data-label="评分"><span class="score">{{ company.score }}</span> 分</td>
         <td data-label="能力"><span class="tag-list">{{ company.tags|join("、") if company.tags else "暂无标签" }}</span></td>
-        <td data-label="下一步"><a href="/companies/{{ company.id }}">查看客户</a></td>
+        <td data-label="下一步"><a class="company-card-action" href="/companies/{{ company.id }}">查看客户</a></td>
       </tr>{% endfor %}</tbody>
     </table></div>
   {% else %}
