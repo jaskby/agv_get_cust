@@ -11,7 +11,7 @@
 
   <section class="dispatch-command" aria-labelledby="company-search-title">
     <h2 id="company-search-title">发车指令</h2>
-    <form class="company-search" method="get" action="/companies/search" hx-get="/companies/search" hx-target="#company-results">
+    <form class="company-search" method="get" action="/companies/search" hx-get="/companies/search" hx-target="#company-results" hx-swap="outerHTML">
       <label for="company-query">客户条件</label>
       <input id="company-query" name="q" type="search" value="{{ q }}" placeholder="例如：华东 AGV，70 分以上">
       <button type="submit">更新路线</button>

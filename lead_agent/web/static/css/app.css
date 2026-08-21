@@ -23,7 +23,8 @@
   --success-green: #3b7657;
   --risk-red: #b64b43;
   --surface: #ffffff;
-  --focus: #f2a72d;
+  --focus-inner: #ffffff;
+  --focus-outer: #172430;
   --muted-ink: #5c6d78;
   --deep-blue: #084b75;
   --font-display: "MiSans", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
@@ -108,7 +109,8 @@ button:active,
 }
 
 :focus-visible {
-  outline: 3px solid var(--focus);
+  box-shadow: 0 0 0 3px var(--focus-inner);
+  outline: 3px solid var(--focus-outer);
   outline-offset: 3px;
 }
 
@@ -560,6 +562,20 @@ time,
 
 .company-detail > * {
   margin: 0;
+  min-width: 0;
+}
+
+.company-detail dl,
+.company-detail dl > div,
+.company-detail dd,
+.company-evidence ol,
+.company-evidence li {
+  min-width: 0;
+}
+
+.breakable-content {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .company-detail__header,
@@ -953,10 +969,10 @@ time,
     letter-spacing: 0.06em;
   }
 
-  .company-name,
-  .company-card-action {
+  .site-main a {
     align-items: center;
     display: inline-flex;
+    max-width: 100%;
     min-height: 44px;
     min-width: 44px;
   }

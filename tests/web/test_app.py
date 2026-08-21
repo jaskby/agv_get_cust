@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -91,6 +92,33 @@ def test_company_result_actions_have_mobile_target_hooks():
 
     assert 'class="company-name"' in template
     assert 'class="company-card-action"' in template
+
+
+def test_company_search_replaces_the_results_region_as_one_unit():
+    template = (
+        Path(__file__).parents[2] / "lead_agent/web/templates/companies.html"
+    ).read_text(encoding="utf-8")
+
+    assert 'hx-target="#company-results"' in template
+    assert 'hx-swap="outerHTML"' in template
+
+
+def test_company_detail_marks_dynamic_values_as_breakable():
+    template = (
+        Path(__file__).parents[2] / "lead_agent/web/templates/company_detail.html"
+    ).read_text(encoding="utf-8")
+
+    for value in (
+        "company.canonical_url",
+        "company.public_phone",
+        "company.public_email",
+        "company.contact_form_url",
+        "evidence.excerpt",
+        "evidence.page_url",
+    ):
+        assert re.search(
+            rf'class="breakable-content"[^>]*>\s*{{{{ {re.escape(value)}', template
+        ), value
 
 
 def test_static_css_contains_approved_responsive_accessibility_rules(web_client):

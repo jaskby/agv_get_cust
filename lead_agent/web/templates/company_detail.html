@@ -31,7 +31,7 @@
       <h2 id="summary-title">客户概况</h2>
       {% if company.tags %}<p>能力标签：{{ company.tags|join("、") }}</p>{% endif %}
       {% if company.description %}<p>{{ company.description }}</p>{% endif %}
-      {% if company.canonical_url %}<p>企业页面：{{ company.canonical_url }}</p>{% endif %}
+      {% if company.canonical_url %}<p>企业页面：<span class="breakable-content">{{ company.canonical_url }}</span></p>{% endif %}
       <dl>
         <div><dt>核验状态</dt><dd>{{ company.verification_status }}</dd></div>
         <div><dt>销售阶段</dt><dd>{{ company.sales_stage }}</dd></div>
@@ -52,7 +52,7 @@
     <section class="company-contact" aria-labelledby="contact-title">
       <h2 id="contact-title">公开联系方式</h2>
       {% if company.public_phone %}
-        <p>电话：{{ company.public_phone }}</p>
+        <p>电话：<span class="breakable-content">{{ company.public_phone }}</span></p>
         {% if not company.contact_blocked and company.tel_phone %}
           <p><a class="contact-action" href="tel:{{ company.tel_phone }}">拨打公开电话</a></p>
         {% elif not company.contact_blocked %}
@@ -61,8 +61,8 @@
       {% elif not company.public_email and not company.contact_form_url %}
         <p>暂未发现企业公开联系方式，请先查看来源页面核验。</p>
       {% endif %}
-      {% if company.public_email %}<p>邮箱：{{ company.public_email }}</p>{% endif %}
-      {% if company.contact_form_url %}<p>联系表单：{{ company.contact_form_url }}</p>{% endif %}
+      {% if company.public_email %}<p>邮箱：<span class="breakable-content">{{ company.public_email }}</span></p>{% endif %}
+      {% if company.contact_form_url %}<p>联系表单：<span class="breakable-content">{{ company.contact_form_url }}</span></p>{% endif %}
     </section>
 
     <section class="company-evidence" aria-labelledby="evidence-title">
@@ -72,8 +72,8 @@
           {% for evidence in evidences %}
             <li>
               <h3>{{ evidence.page_title or "公开企业页面" }}</h3>
-              <p>{{ evidence.excerpt or "该来源暂无摘录，请打开公开页面人工核验。" }}</p>
-              <p>来源：{{ evidence.page_url }}</p>
+              <p><span class="breakable-content">{{ evidence.excerpt or "该来源暂无摘录，请打开公开页面人工核验。" }}</span></p>
+              <p>来源：<span class="breakable-content">{{ evidence.page_url }}</span></p>
             </li>
           {% endfor %}
         </ol>
