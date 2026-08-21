@@ -19,3 +19,4 @@ seeds.yaml
 .env
 .env.*
 !.env.example
+deploy/production.env

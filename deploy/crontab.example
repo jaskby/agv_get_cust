@@ -1,0 +1,3 @@
+# Replace /opt/integrator_lead_agent with the absolute deployment directory.
+# At 02:15 daily, stdout/stderr is discarded and syslog receives result metadata only.
+15 2 * * * cd /opt/integrator_lead_agent && /usr/bin/docker compose --env-file deploy/production.env exec -T app lead-agent-backup --source /data/leads.sqlite3 --destination-dir /backups --retain 14 >/dev/null 2>&1 && /usr/bin/logger -t lead-agent-backup "result=success" || /usr/bin/logger -t lead-agent-backup "result=failure"
