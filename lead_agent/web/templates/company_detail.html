@@ -49,6 +49,17 @@
       </dl>
     </section>
 
+    {% if latest_activity %}
+      <aside class="safety-lock" aria-labelledby="duplicate-contact-title">
+        <h2 id="duplicate-contact-title">避免重复联系</h2>
+        <p>
+          最近一次活动：{{ format_datetime(latest_activity.activity_at) }} ·
+          {{ latest_activity.operator_display_name or "未知操作者" }}。
+          请先确认协作记录再继续联系。
+        </p>
+      </aside>
+    {% endif %}
+
     <section class="company-contact" aria-labelledby="contact-title">
       <h2 id="contact-title">公开联系方式</h2>
       {% if company.public_phone %}
@@ -164,7 +175,7 @@
       {% if activities %}
         <ol>
           {% for activity in activities %}
-            <li>{{ format_datetime(activity.activity_at) }} · {{ activity.result or activity.notes or activity.activity_type }}</li>
+            <li>{{ format_datetime(activity.activity_at) }} · {{ activity.operator_display_name or "未知操作者" }} · {{ activity.result or activity.notes or activity.activity_type }}</li>
           {% endfor %}
         </ol>
       {% else %}

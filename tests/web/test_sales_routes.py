@@ -2,7 +2,9 @@ import pytest
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
+from bs4 import BeautifulSoup
 from openpyxl import load_workbook
 
 import lead_agent.web.routes.sales as sales_routes
@@ -19,6 +21,115 @@ def test_dashboard_shows_query_and_due_followups(authenticated_sales_client):
     assert response.status_code == 200
     assert "今天想找什么客户" in response.text
     assert "今日待跟进" in response.text
+
+
+def test_dashboard_shows_latest_20_current_user_searches_with_safe_replay_links(
+    authenticated_sales_client,
+):
+    repository = authenticated_sales_client.app.state.repository
+    current_user = repository.get_user_by_username("sales")
+    other_user_id = repository.create_user(
+        "other-sales", "其他销售", "hash", "sales", True, False
+    )
+    repository.record_search_history(
+        other_user_id, "其他人的私有查询", '{"regions":["华北"]}', "", 99
+    )
+    for index in range(21):
+        repository.record_search_history(
+            int(current_user["id"]),
+            f"查询 {index}",
+            f'{{"limit":{index}}}',
+            "",
+            index,
+        )
+    unsafe_query = '\"><script>alert("history")</script>& 全国 AGV'
+    repository.record_search_history(
+        int(current_user["id"]), unsafe_query, '{"required_tags":["AGV"]}', "", 7
+    )
+
+    response = authenticated_sales_client.get("/app")
+
+    assert response.status_code == 200
+    soup = BeautifulSoup(response.text, "html.parser")
+    history_items = soup.select("#recent-searches li")
+    assert len(history_items) == 20
+    assert unsafe_query in history_items[0].get_text(" ", strip=True)
+    assert "7 个结果" in history_items[0].get_text(" ", strip=True)
+    assert "查询 20" in history_items[1].get_text(" ", strip=True)
+    assert "查询 2" in history_items[-1].get_text(" ", strip=True)
+    assert "查询 1" not in [item.find("a").get_text(strip=True) for item in history_items]
+    assert "其他人的私有查询" not in response.text
+    assert "<script>" not in response.text
+    replay_url = history_items[0].find("a")["href"]
+    assert replay_url.startswith("/companies/search?")
+    assert parse_qs(urlparse(replay_url).query) == {"q": [unsafe_query]}
+
+
+def test_dashboard_search_history_has_an_actionable_empty_state(
+    authenticated_sales_client,
+):
+    response = authenticated_sales_client.get("/app")
+
+    assert response.status_code == 200
+    assert "还没有最近查询" in response.text
+    assert "在上方输入客户条件" in response.text
+
+
+def test_company_detail_shows_escaped_operator_in_warning_and_timeline(
+    authenticated_sales_client,
+):
+    repository = authenticated_sales_client.app.state.repository
+    company_id = repository.upsert_company(Company(name="协作跟进客户"))
+    operator_id = repository.create_user(
+        "previous-sales",
+        "前任<script>销售</script>",
+        "hash",
+        "sales",
+        True,
+        False,
+    )
+    SalesPipeline(repository).record_followup(
+        company_id=company_id,
+        user_id=operator_id,
+        stage="contacted",
+        result="已联系采购",
+        notes="避免重复拨打",
+        next_action_at="",
+        activity_at="2026-08-21T08:00:00+00:00",
+    )
+
+    response = authenticated_sales_client.get(f"/companies/{company_id}")
+
+    assert response.status_code == 200
+    assert "避免重复联系" in response.text
+    assert response.text.count("前任&lt;script&gt;销售&lt;/script&gt;") == 2
+    assert "<script>" not in response.text
+    assert "已联系采购" in response.text
+
+
+def test_company_detail_uses_operator_fallback_for_historical_activity(
+    authenticated_sales_client,
+):
+    repository = authenticated_sales_client.app.state.repository
+    company_id = repository.upsert_company(Company(name="缺失操作者客户"))
+    with repository.transaction() as db:
+        repository.insert_activity_in_transaction(
+            db,
+            {
+                "company_id": company_id,
+                "activity_type": "followup",
+                "result": "历史跟进",
+                "activity_at": "2026-08-21T08:00:00+00:00",
+                "user_id": None,
+            },
+        )
+
+    response = authenticated_sales_client.get(f"/companies/{company_id}")
+
+    assert response.status_code == 200
+    assert "避免重复联系" in response.text
+    assert response.text.count("未知操作者") == 2
+    assert "历史跟进" in response.text
 
 
 def test_hx_search_returns_recognized_and_unknown_conditions(

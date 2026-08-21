@@ -307,7 +307,18 @@ class LeadRepository:
 
     def list_activities(self, company_id: int) -> list[dict[str, Any]]:
         with self._connect() as db:
-            return [dict(row) for row in db.execute("SELECT * FROM activities WHERE company_id=? ORDER BY activity_at DESC", (company_id,)).fetchall()]
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT activities.*,
+                    users.display_name AS operator_display_name
+                    FROM activities
+                    LEFT JOIN users ON users.id = activities.user_id
+                    WHERE activities.company_id = ?
+                    ORDER BY activities.activity_at DESC, activities.id DESC""",
+                    (company_id,),
+                ).fetchall()
+            ]
 
     def get_company(self, company_id: int) -> dict[str, Any]:
         self.initialize()

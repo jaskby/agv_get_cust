@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -33,6 +34,11 @@ def dashboard(request: Request) -> Response:
     due_followups = SalesPipeline(
         request.app.state.repository
     ).list_due_followups(int(user["id"]), end_of_day.isoformat())
+    recent_searches = request.app.state.repository.list_search_history(
+        int(user["id"]), limit=20
+    )
+    for entry in recent_searches:
+        entry["replay_url"] = f"/companies/search?{urlencode({'q': entry['raw_query']})}"
     return request.app.state.templates.TemplateResponse(
         request=request,
         name="dashboard.html",
@@ -40,6 +46,7 @@ def dashboard(request: Request) -> Response:
             "user": user,
             "csrf_token": csrf_token(request),
             "due_followups": due_followups,
+            "recent_searches": recent_searches,
         },
     )
 
@@ -250,6 +257,7 @@ def _detail_response(
             "notes": "",
             "next_action_at": "",
         }
+    activities = repository.list_activities(company_id)
     return request.app.state.templates.TemplateResponse(
         request=request,
         name="company_detail.html",
@@ -258,7 +266,8 @@ def _detail_response(
             "csrf_token": csrf_token(request),
             "company": company,
             "evidences": repository.list_evidence(company_id),
-            "activities": repository.list_activities(company_id),
+            "activities": activities,
+            "latest_activity": activities[0] if activities else None,
             "format_datetime": format_local_datetime,
             "error": error,
             "followup_values": followup_values,

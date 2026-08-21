@@ -22,6 +22,22 @@
         <p id="search-progress" class="htmx-indicator" aria-live="polite">正在整理客户路线…</p>
       </section>
       <div id="dashboard-results" aria-live="polite"></div>
+      <section class="recent-searches" aria-labelledby="recent-searches-title">
+        <p class="route-node">RECENT ROUTES / 03</p>
+        <h2 id="recent-searches-title">最近查询</h2>
+        {% if recent_searches %}
+          <ol id="recent-searches">
+            {% for search in recent_searches %}
+              <li>
+                <a href="{{ search.replay_url }}">{{ search.raw_query }}</a>
+                <span>{{ search.result_count }} 个结果</span>
+              </li>
+            {% endfor %}
+          </ol>
+        {% else %}
+          <p class="empty-state">还没有最近查询。在上方输入客户条件，保存第一条找客路线。</p>
+        {% endif %}
+      </section>
     </div>
     <section class="followup-route" aria-labelledby="today-followups-title">
       <p class="route-node">NEXT ACTION / 02</p>

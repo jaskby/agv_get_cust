@@ -29,6 +29,63 @@ def test_repository_initializes_upserts_deduplicates_and_persists(tmp_path):
     assert len(reopened.list_activities(key)) == 1
 
 
+def test_list_activities_includes_operator_display_name_and_keeps_newest_first(
+    tmp_path,
+):
+    repo = LeadRepository(tmp_path / "activity-operators.sqlite3")
+    company_id = repo.upsert_company(Company(name="协作客户"))
+    user_id = repo.create_user(
+        "sales-operator", "销售<script>一</script>", "hash", "sales", True, False
+    )
+    with repo.transaction() as db:
+        repo.insert_activity_in_transaction(
+            db,
+            {
+                "company_id": company_id,
+                "activity_type": "followup",
+                "result": "首次联系",
+                "activity_at": "2026-08-20T08:00:00+00:00",
+                "user_id": user_id,
+            },
+        )
+        repo.insert_activity_in_transaction(
+            db,
+            {
+                "company_id": company_id,
+                "activity_type": "followup",
+                "result": "再次联系",
+                "activity_at": "2026-08-21T08:00:00+00:00",
+                "user_id": user_id,
+            },
+        )
+
+    activities = repo.list_activities(company_id)
+
+    assert [activity["result"] for activity in activities] == ["再次联系", "首次联系"]
+    assert activities[0]["operator_display_name"] == "销售<script>一</script>"
+
+
+def test_list_activities_keeps_activity_when_operator_is_missing(tmp_path):
+    repo = LeadRepository(tmp_path / "missing-activity-operator.sqlite3")
+    company_id = repo.upsert_company(Company(name="历史客户"))
+    with repo.transaction() as db:
+        repo.insert_activity_in_transaction(
+            db,
+            {
+                "company_id": company_id,
+                "activity_type": "followup",
+                "result": "历史联系",
+                "activity_at": "2026-08-21T08:00:00+00:00",
+                "user_id": None,
+            },
+        )
+
+    activities = repo.list_activities(company_id)
+
+    assert len(activities) == 1
+    assert activities[0]["operator_display_name"] is None
+
+
 def test_upsert_preserves_sales_owned_fields(tmp_path):
     db = tmp_path / "sales-fields.sqlite3"
     repo = LeadRepository(db)
