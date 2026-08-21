@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+import scripts.backup_sqlite as backup_module
+import scripts.restore_sqlite as restore_module
 from scripts.backup_sqlite import create_backup
 from scripts.restore_sqlite import restore_backup
 
@@ -70,9 +73,9 @@ def test_restore_creates_rollback_copy_then_atomically_replaces_target(
     _create_marker_database(target, "before-restore")
     backup = create_backup(source, backups, retain=14, now_name="20260813T010000Z")
 
-    restored = restore_backup(backup, target)
+    restored = restore_backup(backup, target, now_name="20260821T130000Z")
 
-    rollback = target.with_suffix(".pre-restore.sqlite3")
+    rollback = tmp_path / "live.pre-restore-20260821T130000Z.sqlite3"
     assert restored == target
     assert _read_marker(target) == "from-backup"
     assert _read_marker(rollback) == "before-restore"
@@ -100,11 +103,87 @@ def test_restore_can_roll_back_from_the_pre_restore_file(tmp_path: Path) -> None
     _create_marker_database(source, "replacement")
     _create_marker_database(target, "original")
     backup = create_backup(source, backups, now_name="20260813T010000Z")
-    restore_backup(backup, target)
+    restore_backup(backup, target, now_name="20260821T130000Z")
 
-    restore_backup(target.with_suffix(".pre-restore.sqlite3"), target)
+    rollback = tmp_path / "live.pre-restore-20260821T130000Z.sqlite3"
+    restore_backup(rollback, target, now_name="20260821T140000Z")
 
     assert _read_marker(target) == "original"
+    assert _read_marker(rollback) == "original"
+    assert _read_marker(
+        tmp_path / "live.pre-restore-20260821T140000Z.sqlite3"
+    ) == "replacement"
+
+
+def test_restore_quarantines_corrupt_current_database_and_uses_verified_backup(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.sqlite3"
+    target = tmp_path / "live.sqlite3"
+    corrupt_bytes = b"corrupt-current-database\x00\x01"
+    _create_marker_database(source, "verified-backup")
+    backup = create_backup(source, tmp_path / "backups", now_name="20260821T120000Z")
+    target.write_bytes(corrupt_bytes)
+
+    restore_backup(backup, target, now_name="20260821T130000Z")
+
+    quarantine = tmp_path / "live.corrupt-20260821T130000Z.sqlite3"
+    assert quarantine.read_bytes() == corrupt_bytes
+    assert quarantine.stat().st_mode & 0o777 == 0o600
+    assert _read_marker(target) == "verified-backup"
+
+
+def test_failed_final_swap_preserves_target_backup_and_distinct_rollback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.sqlite3"
+    target = tmp_path / "live.sqlite3"
+    _create_marker_database(source, "verified-backup")
+    _create_marker_database(target, "current-live")
+    backup = create_backup(source, tmp_path / "backups", now_name="20260821T120000Z")
+    backup_bytes = backup.read_bytes()
+    real_replace = restore_module.os.replace
+
+    def fail_target_swap(source_path, destination_path):
+        if Path(destination_path) == target:
+            raise OSError("injected target swap failure")
+        return real_replace(source_path, destination_path)
+
+    monkeypatch.setattr(restore_module.os, "replace", fail_target_swap)
+
+    with pytest.raises(OSError, match="injected target swap failure"):
+        restore_backup(backup, target, now_name="20260821T130000Z")
+
+    rollback = tmp_path / "live.pre-restore-20260821T130000Z.sqlite3"
+    assert _read_marker(target) == "current-live"
+    assert backup.read_bytes() == backup_bytes
+    assert _read_marker(rollback) == "current-live"
+    assert not list(tmp_path.glob(".live.sqlite3.*.tmp"))
+
+
+def test_backup_and_restore_fsync_files_and_parent_directories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.sqlite3"
+    target = tmp_path / "live.sqlite3"
+    _create_marker_database(source, "durable")
+    _create_marker_database(target, "current")
+    fsynced_modes: list[int] = []
+    real_fsync = backup_module.os.fsync
+
+    def record_fsync(file_descriptor: int) -> None:
+        fsynced_modes.append(os.fstat(file_descriptor).st_mode)
+        real_fsync(file_descriptor)
+
+    monkeypatch.setattr(backup_module.os, "fsync", record_fsync)
+
+    backup = create_backup(source, tmp_path / "backups", now_name="20260821T120000Z")
+    restore_backup(backup, target, now_name="20260821T130000Z")
+
+    assert any(stat.S_ISREG(mode) for mode in fsynced_modes)
+    assert any(stat.S_ISDIR(mode) for mode in fsynced_modes)
 
 
 def test_backup_and_restore_cli_round_trip(tmp_path: Path) -> None:

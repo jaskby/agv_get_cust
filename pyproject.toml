@@ -30,6 +30,7 @@ test = ["pytest>=8.0", "pytest-httpserver>=1.0"]
 [project.scripts]
 lead-agent = "lead_agent.cli:main"
 lead-agent-backup = "scripts.backup_sqlite:main"
+lead-agent-bootstrap = "scripts.bootstrap_admin:main"
 lead-agent-restore = "scripts.restore_sqlite:main"
 
 [tool.pytest.ini_options]

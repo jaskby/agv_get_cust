@@ -4,8 +4,11 @@ import re
 import subprocess
 import sys
 
+import pytest
 from fastapi.testclient import TestClient
 
+from lead_agent.auth import PasswordHasher
+from lead_agent.repository import LeadRepository
 from lead_agent.web.app import create_app
 from lead_agent.web.config import WebSettings
 
@@ -22,6 +25,68 @@ def test_health_endpoint_uses_explicit_test_settings(tmp_path):
         response = client.get("/healthz")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_existing_admin_database_starts_without_bootstrap_password(tmp_path):
+    database_path = tmp_path / "existing.sqlite3"
+    initial_settings = WebSettings(
+        db_path=database_path,
+        session_secret="s" * 32,
+        secure_cookies=False,
+        bootstrap_admin_username="admin",
+        bootstrap_admin_password="LocalTestPassword!1",
+    )
+    with TestClient(create_app(initial_settings)):
+        pass
+    restart_settings = WebSettings(
+        db_path=database_path,
+        session_secret="s" * 32,
+        secure_cookies=False,
+        bootstrap_admin_username="admin",
+        bootstrap_admin_password=None,
+    )
+
+    with TestClient(create_app(restart_settings)) as client:
+        assert client.get("/healthz").status_code == 200
+
+
+def test_new_database_requires_bootstrap_password(tmp_path):
+    settings = WebSettings(
+        db_path=tmp_path / "new.sqlite3",
+        session_secret="s" * 32,
+        secure_cookies=False,
+        bootstrap_admin_username="admin",
+        bootstrap_admin_password=None,
+    )
+
+    with pytest.raises(ValueError, match="bootstrap administrator password is required"):
+        with TestClient(create_app(settings)):
+            pass
+
+
+def test_existing_non_admin_username_cannot_satisfy_bootstrap_lifecycle(tmp_path):
+    database_path = tmp_path / "invalid-admin.sqlite3"
+    repository = LeadRepository(database_path)
+    repository.initialize()
+    repository.create_user(
+        "admin",
+        "同名销售",
+        PasswordHasher().hash("LocalTestPassword!1"),
+        "sales",
+        enabled=True,
+        must_change_password=False,
+    )
+    settings = WebSettings(
+        db_path=database_path,
+        session_secret="s" * 32,
+        secure_cookies=False,
+        bootstrap_admin_username="admin",
+        bootstrap_admin_password=None,
+    )
+
+    with pytest.raises(ValueError, match="configured administrator is not an admin"):
+        with TestClient(create_app(settings)):
+            pass
 
 
 def test_production_settings_reject_short_session_secret(monkeypatch):

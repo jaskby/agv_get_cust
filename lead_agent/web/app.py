@@ -28,10 +28,18 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         repository = LeadRepository(settings.db_path)
         repository.initialize()
         auth_service = AuthService(repository)
-        auth_service.bootstrap_admin(
-            settings.bootstrap_admin_username,
-            settings.bootstrap_admin_password,
+        administrator = repository.get_user_by_username(
+            settings.bootstrap_admin_username
         )
+        if administrator is None:
+            if settings.bootstrap_admin_password is None:
+                raise ValueError("bootstrap administrator password is required")
+            auth_service.bootstrap_admin(
+                settings.bootstrap_admin_username,
+                settings.bootstrap_admin_password,
+            )
+        elif str(administrator["role"]) != "admin":
+            raise ValueError("configured administrator is not an admin")
         crawl_manager = CrawlManager(repository)
         crawl_manager.mark_stale_crawls_failed()
         app.state.repository = repository

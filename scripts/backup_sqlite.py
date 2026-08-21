@@ -30,6 +30,32 @@ def _online_copy(source: Path, destination: Path) -> None:
             source_database.backup(destination_database)
 
 
+def _fsync_file(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _fsync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _prepare_private_file(path: Path) -> None:
+    path.chmod(0o600)
+    _fsync_file(path)
+
+
+def _atomic_replace(source: Path, destination: Path) -> None:
+    os.replace(source, destination)
+    _fsync_directory(destination.parent)
+
+
 def create_backup(
     source: str | Path,
     destination_dir: str | Path,
@@ -56,14 +82,17 @@ def create_backup(
     try:
         _online_copy(source_path, temporary_path)
         _require_valid_database(temporary_path)
-        temporary_path.chmod(0o600)
-        os.replace(temporary_path, backup_path)
+        _prepare_private_file(temporary_path)
+        _atomic_replace(temporary_path, backup_path)
     finally:
         temporary_path.unlink(missing_ok=True)
 
     backups = sorted(destination_path.glob("leads-*.sqlite3"))
-    for expired in backups[:-retain]:
+    expired_backups = backups[:-retain]
+    for expired in expired_backups:
         expired.unlink()
+    if expired_backups:
+        _fsync_directory(destination_path)
     return backup_path
 
 

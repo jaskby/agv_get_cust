@@ -18,7 +18,7 @@ RUN python -m pip install --no-cache-dir .
 
 USER leadagent
 
-VOLUME ["/data", "/backups"]
+VOLUME ["/data"]
 EXPOSE 8000
 
 CMD ["uvicorn", "lead_agent.web.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

@@ -8,6 +8,7 @@ __pycache__
 .env
 .env.*
 deploy/production.env
+deploy/secrets
 data
 backups
 exports
