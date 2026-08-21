@@ -35,6 +35,7 @@ def test_compose_is_single_instance_and_only_caddy_publishes_ports() -> None:
         "backup",
         "bootstrap",
         "caddy",
+        "caddy-migrate",
         "restore",
     }
     app = compose["services"]["app"]
@@ -158,6 +159,30 @@ def test_caddy_container_is_non_root_read_only_and_minimally_capable() -> None:
     assert "USER 10001:10001" in caddy_dockerfile
 
 
+def test_caddy_migration_profile_has_only_required_privilege_and_mounts() -> None:
+    compose = yaml.safe_load((PROJECT_ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    migration = compose["services"]["caddy-migrate"]
+
+    assert migration["profiles"] == ["caddy-migrate"]
+    assert migration["user"] == "0:0"
+    assert migration["network_mode"] == "none"
+    assert migration["read_only"] is True
+    assert migration["security_opt"] == ["no-new-privileges:true"]
+    assert migration["cap_drop"] == ["ALL"]
+    assert migration["cap_add"] == ["CHOWN"]
+    assert migration["volumes"] == [
+        "caddy_data:/data",
+        "caddy_config:/config",
+    ]
+    assert migration.get("secrets") is None
+    assert migration.get("ports") is None
+    assert migration["command"] == [
+        "sh",
+        "-ec",
+        "chown -R 10001:10001 /data /config",
+    ]
+
+
 def test_recovery_clis_are_installed_as_project_commands() -> None:
     with (PROJECT_ROOT / "pyproject.toml").open("rb") as pyproject_file:
         pyproject = tomllib.load(pyproject_file)
@@ -185,13 +210,22 @@ def test_chinese_readme_covers_operator_and_sales_handoff() -> None:
         "--profile bootstrap",
         "--profile backup",
         "--profile restore",
+        "--profile caddy-migrate",
         "删除一次性管理员引导密钥",
         "pre-restore",
         "corrupt",
+        "-journal",
+        "-wal",
+        "-shm",
+        "旧版本",
     ):
         assert required in readme
 
     assert "exec -T app lead-agent-backup" not in readme
+    stop = readme.index("stop caddy")
+    migrate = readme.index("--profile caddy-migrate run --rm caddy-migrate", stop)
+    restart = readme.index("up -d app caddy", migrate)
+    assert stop < migrate < restart
 
 
 def test_crontab_records_only_backup_result_metadata() -> None:

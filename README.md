@@ -52,15 +52,30 @@ python -c 'import secrets; print(secrets.token_urlsafe(48))' > deploy/secrets/se
 python -c 'import secrets; print(secrets.token_urlsafe(24))' > deploy/secrets/admin_password
 ```
 
-将 `LEAD_AGENT_DOMAIN` 改为真实域名。Compose 只把密钥文件挂载为 Docker secret；密钥值不会进入容器环境或 Compose 配置。会话密钥必须长期保留，轮换会使现有会话失效。先构建镜像，再用独立引导 profile 创建管理员：
+将 `LEAD_AGENT_DOMAIN` 改为真实域名。Compose 只把密钥文件挂载为 Docker secret；密钥值不会进入容器环境或 Compose 配置。会话密钥必须长期保留，轮换会使现有会话失效。
+
+全新安装先构建镜像，并运行一次幂等的 Caddy 卷权限初始化。`caddy-migrate` 不联网，只挂载 Caddy 的两个卷，以 root 启动但移除全部 capabilities 后仅增加 `CHOWN`，完成后立即退出；Caddy 主服务始终以 UID/GID 10001 运行：
 
 ```bash
 docker compose --env-file deploy/production.env config --quiet
 docker compose --env-file deploy/production.env build
+docker compose --env-file deploy/production.env --profile caddy-migrate run --rm caddy-migrate
 docker compose --env-file deploy/production.env --profile bootstrap run --rm bootstrap
 docker compose --env-file deploy/production.env up -d app caddy
 curl --fail https://你的域名/healthz
 ```
+
+从旧版本 root Caddy 升级时，现有 `caddy_data` 和 `caddy_config` 可能归 root 所有，直接启动非 root Caddy 会出现 `permission denied`。保留卷并执行以下一次性迁移；不要删除卷，否则会丢失证书与 Caddy 状态：
+
+```bash
+docker compose --env-file deploy/production.env stop caddy
+docker compose --env-file deploy/production.env build caddy
+docker compose --env-file deploy/production.env --profile caddy-migrate run --rm caddy-migrate
+docker compose --env-file deploy/production.env up -d app caddy
+curl --fail https://你的域名/healthz
+```
+
+迁移命令可以安全重复执行，但正常启动不依赖 root 初始化容器；确认升级成功后无需再次运行。
 
 管理员首次登录后必须立即修改密码。确认新密码可登录后，删除一次性管理员引导密钥；普通 app 服务从未挂载该密钥，已有数据库可在删除后重新创建容器：
 
@@ -99,7 +114,9 @@ docker compose --env-file deploy/production.env run --rm --no-deps \
 
 ## 正式恢复、隔离与回滚
 
-恢复顺序固定为：验证备份 → 在目标目录暂存并 `fsync` → 保存当前库 → 原子替换目标 → `fsync` 父目录。有效当前库保存为唯一的 `leads.pre-restore-时间.sqlite3`；损坏当前库不阻断恢复，而是按原始字节保存为 `leads.corrupt-时间.sqlite3` 供取证。备份文件自身永远不会被作为回滚目标覆盖。
+恢复顺序固定为：验证备份 → 在目标目录暂存并 `fsync` → 隔离 SQLite sidecar → 保存当前库 → 移除活动 sidecar 并 `fsync` 父目录 → 原子替换目标 → 再次 `fsync` 父目录。`-journal`、`-wal`、`-shm` 会分别复制到唯一的 `.quarantine-时间` 文件；工具让 SQLite 完成 hot journal 恢复和 WAL checkpoint 后生成逻辑一致的 `leads.pre-restore-时间.sqlite3`。这样旧 sidecar 不会在首次打开新库时回放并改写恢复数据。
+
+损坏当前库不阻断恢复，而是使用恢复尝试前的原始主文件生成 `leads.corrupt-时间.sqlite3` 供取证。备份文件自身永远不会被作为回滚目标覆盖。
 
 先停 app，避免恢复期间产生写入：
 
@@ -122,7 +139,7 @@ docker compose --env-file deploy/production.env --profile restore run --rm resto
 docker compose --env-file deploy/production.env up -d app
 ```
 
-如果最终原子交换失败，原目标、已验证备份和新建回滚/隔离文件都会保留。`corrupt` 文件只用于取证，不能假定可以作为 SQLite 备份恢复。任何正式恢复前还应把备份复制到另一台机器或对象存储。
+如果最终原子交换失败，目标仍是已完成 journal 恢复和 WAL checkpoint 的逻辑当前库；已验证备份、正常 rollback 和 sidecar quarantine 也都会保留。`corrupt` 与 sidecar quarantine 只用于取证，不能假定可直接作为 SQLite 备份恢复。任何正式恢复前还应把备份复制到另一台机器或对象存储。
 
 ## 验证
 
