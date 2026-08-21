@@ -68,3 +68,58 @@ def test_app_module_import_does_not_load_production_settings():
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_dashboard_uses_local_assets_and_mobile_navigation(
+    authenticated_sales_client,
+):
+    response = authenticated_sales_client.get("/app")
+
+    assert response.status_code == 200
+    assert 'src="/static/vendor/htmx.min.js"' in response.text
+    assert 'src="/static/js/app.js"' in response.text
+    assert 'href="/static/css/app.css"' in response.text
+    assert 'class="mobile-nav"' in response.text
+    assert "https://cdn" not in response.text
+
+
+def test_static_css_contains_approved_responsive_accessibility_rules(web_client):
+    css = web_client.get("/static/css/app.css")
+
+    assert css.status_code == 200
+    assert "--warehouse-ink: #172430" in css.text
+    assert "--route-blue: #0b69a3" in css.text
+    assert "--safety-yellow: #f2a72d" in css.text
+    assert "@media (max-width: 48rem)" in css.text
+    assert "prefers-reduced-motion" in css.text
+    assert ":focus-visible" in css.text
+    assert "min-height: 44px" in css.text
+
+
+def test_local_javascript_is_mounted_and_controls_navigation(web_client):
+    script = web_client.get("/static/js/app.js")
+
+    assert script.status_code == 200
+    assert "aria-expanded" in script.text
+    assert "Escape" in script.text
+
+
+def test_redistributable_local_font_assets_are_served_as_woff2(web_client):
+    for filename in ("body.woff2", "mono.woff2"):
+        response = web_client.get(f"/static/fonts/{filename}")
+
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "font/woff2"
+        assert response.content.startswith(b"wOF2")
+
+
+def test_font_provenance_documents_misans_fallback_and_pinned_sources(web_client):
+    licenses = web_client.get("/static/fonts/LICENSES.md")
+
+    assert licenses.status_code == 200
+    assert "MiSans" in licenses.text
+    assert "not redistributed" in licenses.text
+    assert "Noto Sans SC" in licenses.text
+    assert "IBM Plex Mono" in licenses.text
+    assert "commit" in licenses.text
+    assert "subset" in licenses.text

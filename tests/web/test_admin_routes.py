@@ -153,7 +153,7 @@ def test_admin_crawl_routes_start_show_details_and_retry_failures(
     manager.wait(retry_run_id, timeout=2)
 
 
-def test_running_crawl_detail_exposes_htmx_polling_without_loading_the_asset(
+def test_running_crawl_detail_exposes_htmx_polling_with_local_asset(
     authenticated_admin_client,
 ):
     client = authenticated_admin_client
@@ -168,7 +168,23 @@ def test_running_crawl_detail_exposes_htmx_polling_without_loading_the_asset(
     assert f'hx-get="/admin/crawls/{run_id}"' in detail.text
     assert 'hx-trigger="every 2s"' in detail.text
     assert 'hx-select="#crawl-run-detail"' in detail.text
-    assert "htmx.min.js" not in detail.text
+    assert 'src="/static/vendor/htmx.min.js"' in detail.text
+
+
+def test_partial_crawl_failure_explains_that_successful_data_is_kept(
+    authenticated_admin_client,
+):
+    client = authenticated_admin_client
+    repo = client.app.state.repository
+    admin_id = int(repo.get_user_by_username("admin")["id"])
+    run_id = repo.create_crawl_run(admin_id, [])
+    repo.finish_crawl_run(run_id, "partial", 2, 1, 0, 1, "部分网址失败")
+    repo.add_crawl_failure(run_id, None, "https://fail.example/", "timeout")
+
+    detail = client.get(f"/admin/crawls/{run_id}")
+
+    assert detail.status_code == 200
+    assert "成功数据已保存，可在失败详情中单独重试。" in detail.text
 
 
 def test_sales_user_creation_and_reset_show_temporary_password_once(

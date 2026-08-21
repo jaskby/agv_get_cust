@@ -14,3 +14,7 @@ def test_web_templates_are_declared_as_package_data():
     assert "templates/errors/*.html" in patterns
     assert "templates/partials/*.html" in patterns
     assert "templates/admin/*.html" in patterns
+    assert "static/css/*.css" in patterns
+    assert "static/js/*.js" in patterns
+    assert "static/vendor/*" in patterns
+    assert "static/fonts/*" in patterns

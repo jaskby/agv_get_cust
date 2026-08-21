@@ -43,4 +43,8 @@ where = ["."]
   "templates/errors/*.html",
   "templates/partials/*.html",
   "templates/admin/*.html",
+  "static/css/*.css",
+  "static/js/*.js",
+  "static/vendor/*",
+  "static/fonts/*",
 ]

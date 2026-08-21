@@ -38,6 +38,30 @@ def test_hx_search_returns_recognized_and_unknown_conditions(
     assert "<!doctype html>" not in response.text.lower()
 
 
+def test_query_parse_gap_explains_that_unknown_text_is_not_filtered(
+    authenticated_sales_client,
+):
+    response = authenticated_sales_client.get(
+        "/companies/search",
+        params={"q": "AGV，有海外交付经验"},
+        headers={"HX-Request": "true"},
+    )
+
+    assert response.status_code == 200
+    assert "未识别内容不会参与筛选。" in response.text
+
+
+def test_empty_search_result_gives_the_approved_next_step(authenticated_sales_client):
+    response = authenticated_sales_client.get(
+        "/companies/search",
+        params={"q": "AGV，999分以上"},
+        headers={"HX-Request": "true"},
+    )
+
+    assert response.status_code == 200
+    assert "没有找到符合全部条件的客户。可以降低评分或减少一个行业条件。" in response.text
+
+
 def test_non_hx_search_returns_full_companies_page(authenticated_sales_client):
     response = authenticated_sales_client.get(
         "/companies/search",
@@ -108,6 +132,25 @@ def test_callable_phone_uses_only_normalized_value(
     assert response.status_code == 200
     assert 'href="tel:+862112345678"' in response.text
     assert "021-12345678" in response.text
+
+
+def test_public_email_does_not_render_the_no_contact_empty_state(
+    authenticated_sales_client,
+):
+    repository = authenticated_sales_client.app.state.repository
+    company_id = repository.upsert_company(
+        Company(
+            name="公开邮箱企业",
+            canonical_url="https://email.example",
+            public_email="sales@email.example",
+        )
+    )
+
+    response = authenticated_sales_client.get(f"/companies/{company_id}")
+
+    assert response.status_code == 200
+    assert "sales@email.example" in response.text
+    assert "暂未发现企业公开联系方式" not in response.text
 
 
 def test_missing_company_returns_chinese_404_without_local_path(

@@ -21,28 +21,26 @@
         <li>最多{{ filters.limit }}家</li>
       </ul>
       {% if query.unknown_text %}
-        <p class="query-readback__unknown"><strong>未识别内容：</strong>{{ query.unknown_text }}。请人工核对结果，或换成地区、能力、行业、评分等条件。</p>
+        <p class="query-readback__unknown"><strong>未识别内容：</strong>{{ query.unknown_text }}。未识别内容不会参与筛选。请人工核对结果，或换成地区、能力、行业、评分等条件。</p>
       {% endif %}
     </div>
   {% endif %}
 
   {% if companies %}
-    <ol class="company-results__list">
-      {% for company in companies %}
-        <li class="company-card">
-          <article>
-            <h3><a href="/companies/{{ company.id }}">{{ company.name }}</a></h3>
-            <p>{{ company.region }}{% if company.city %} · {{ company.city }}{% endif %} · {{ company.score }} 分</p>
-            {% if company.tags %}<p>能力标签：{{ company.tags|join("、") }}</p>{% endif %}
-            {% if company.description %}<p>{{ company.description }}</p>{% endif %}
-          </article>
-        </li>
-      {% endfor %}
-    </ol>
+    <div class="result-table-wrap"><table class="result-table">
+      <thead><tr><th scope="col">客户</th><th scope="col">地区</th><th scope="col">评分</th><th scope="col">能力</th><th scope="col">下一步</th></tr></thead>
+      <tbody>{% for company in companies %}<tr class="company-row">
+        <td data-label="客户"><a class="company-name" href="/companies/{{ company.id }}">{{ company.name }}</a>{% if company.description %}<br><span class="tag-list">{{ company.description }}</span>{% endif %}</td>
+        <td data-label="地区">{{ company.region or "待核验" }}{% if company.city %} · {{ company.city }}{% endif %}</td>
+        <td data-label="评分"><span class="score">{{ company.score }}</span> 分</td>
+        <td data-label="能力"><span class="tag-list">{{ company.tags|join("、") if company.tags else "暂无标签" }}</span></td>
+        <td data-label="下一步"><a href="/companies/{{ company.id }}">查看客户</a></td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
   {% else %}
     <div class="empty-state">
       <h3>这条路线暂时没有客户</h3>
-      <p>条件可能过严。试着降低评分、减少能力标签，或把地区放宽到全国。</p>
+      <p>没有找到符合全部条件的客户。可以降低评分或减少一个行业条件。</p>
     </div>
   {% endif %}
 </section>

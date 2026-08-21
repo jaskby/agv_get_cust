@@ -58,8 +58,8 @@
         {% elif not company.contact_blocked %}
           <p>号码格式无法安全拨打，请先人工核验。</p>
         {% endif %}
-      {% else %}
-        <p>尚未采集到公开电话。请查看来源证据或公开联系表单。</p>
+      {% elif not company.public_email and not company.contact_form_url %}
+        <p>暂未发现企业公开联系方式，请先查看来源页面核验。</p>
       {% endif %}
       {% if company.public_email %}<p>邮箱：{{ company.public_email }}</p>{% endif %}
       {% if company.contact_form_url %}<p>联系表单：{{ company.contact_form_url }}</p>{% endif %}

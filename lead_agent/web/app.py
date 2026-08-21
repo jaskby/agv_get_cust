@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -45,6 +46,11 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     )
     app.state.seed_url_validator = validate_public_seed_url
     app.state.one_time_secrets = OneTimeSecretStore()
+    app.mount(
+        "/static",
+        StaticFiles(directory=Path(__file__).parent / "static"),
+        name="static",
+    )
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.session_secret,

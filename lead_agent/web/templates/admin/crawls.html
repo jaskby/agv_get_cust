@@ -36,6 +36,7 @@
       <p>页面 {{ selected_run.pages_seen }} · 保存 {{ selected_run.pages_saved }} · 跳过 {{ selected_run.pages_skipped }} · 失败 {{ selected_run.failures }}</p>
       <p>{{ selected_run.message }}</p>
       {% if failures %}
+        <p class="partial-failure">成功数据已保存，可在失败详情中单独重试。</p>
         <ul>
           {% for failure in failures %}
             <li>{{ failure.url }} · {{ failure.error }}</li>
