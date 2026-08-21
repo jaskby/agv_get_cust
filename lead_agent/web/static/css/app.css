@@ -358,7 +358,13 @@ time,
   margin: 0 auto;
   max-width: var(--content-width);
   min-width: 0;
+  overflow-wrap: anywhere;
   padding: clamp(1.5rem, 4vw, 3.5rem);
+  word-break: break-word;
+}
+
+.site-main :where(*) {
+  min-width: 0;
 }
 
 .dispatch-header,

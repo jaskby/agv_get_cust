@@ -224,6 +224,72 @@ document.querySelector("#computed").textContent = `min-width=${{sectionStyle.min
     assert '<output id="computed">min-width=0px;overflow-wrap=anywhere</output>' in rendered
 
 
+def _render_overflow_fixture(tmp_path, chrome, name, content):
+    css_uri = (PROJECT_ROOT / "lead_agent/web/static/css/app.css").as_uri()
+    fixture = tmp_path / f"{name}.html"
+    fixture.write_text(
+        f"""<!doctype html><html><head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="{css_uri}">
+<style>html, body {{ inline-size: 390px; max-inline-size: 390px; }}</style>
+</head><body><main class="site-main">{content}</main>
+<output id="overflow"></output><output id="computed"></output><script>
+const main = document.querySelector(".site-main");
+const probe = document.querySelector("[data-overflow-probe]");
+document.querySelector("#overflow").textContent = main.scrollWidth - main.clientWidth;
+document.querySelector("#computed").textContent = `main-wrap=${{getComputedStyle(main).overflowWrap}};probe-wrap=${{getComputedStyle(probe).overflowWrap}};probe-min=${{getComputedStyle(probe).minWidth}}`;
+</script></body></html>""",
+        encoding="utf-8",
+    )
+    return _run_chrome_dump(chrome, fixture.as_uri())
+
+
+def test_long_admin_source_url_does_not_overflow_390_pixels(tmp_path):
+    chrome = _chrome_binary()
+    if chrome is None:
+        pytest.skip("Chrome or Chromium is required for admin overflow coverage")
+
+    long_url = "https://public.example/" + "a" * 500
+    rendered = _render_overflow_fixture(
+        tmp_path,
+        chrome,
+        "admin-source-overflow",
+        f"""<section aria-labelledby="source-list-title"><h2 id="source-list-title">已配置入口</h2>
+<ul><li data-overflow-probe>#1 · 工业企业名录 · {long_url} · 已启用
+<form><button type="button">停用</button></form></li></ul></section>""",
+    )
+
+    assert '<output id="overflow">0</output>' in rendered
+    assert (
+        '<output id="computed">main-wrap=anywhere;probe-wrap=anywhere;probe-min=0px</output>'
+        in rendered
+    )
+
+
+def test_long_company_result_description_does_not_overflow_390_pixels(tmp_path):
+    chrome = _chrome_binary()
+    if chrome is None:
+        pytest.skip("Chrome or Chromium is required for results overflow coverage")
+
+    long_description = "超长客户能力说明" + "WMSAGVROBOTICS" * 40
+    rendered = _render_overflow_fixture(
+        tmp_path,
+        chrome,
+        "company-results-overflow",
+        f"""<section class="company-results"><div class="result-table-wrap"><table class="result-table">
+<tbody><tr class="company-row"><td data-label="客户">
+<a class="company-name" href="#">测试客户</a><br><span class="tag-list" data-overflow-probe>{long_description}</span>
+</td><td data-label="下一步"><a class="company-card-action" href="#">查看客户</a></td></tr></tbody>
+</table></div></section>""",
+    )
+
+    assert '<output id="overflow">0</output>' in rendered
+    assert (
+        '<output id="computed">main-wrap=anywhere;probe-wrap=anywhere;probe-min=0px</output>'
+        in rendered
+    )
+
+
 def _relative_luminance(rgb: tuple[int, int, int]) -> float:
     channels = []
     for value in rgb:
