@@ -49,12 +49,13 @@
       </dl>
     </section>
 
-    {% if latest_activity %}
+    {% if latest_contact_activity %}
       <aside class="safety-lock" aria-labelledby="duplicate-contact-title">
         <h2 id="duplicate-contact-title">避免重复联系</h2>
         <p>
-          最近一次活动：{{ format_datetime(latest_activity.activity_at) }} ·
-          {{ latest_activity.operator_display_name or "未知操作者" }}。
+          最近一次联系：{{ format_datetime(latest_contact_activity.activity_at) }} ·
+          {{ latest_contact_activity.operator_display_name }} ·
+          {{ latest_contact_activity.result or latest_contact_activity.notes or "已记录联系" }}。
           请先确认协作记录再继续联系。
         </p>
       </aside>

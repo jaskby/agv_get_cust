@@ -258,6 +258,15 @@ def _detail_response(
             "next_action_at": "",
         }
     activities = repository.list_activities(company_id)
+    latest_contact_activity = next(
+        (
+            activity
+            for activity in activities
+            if activity["activity_type"] == "followup"
+            and activity["operator_display_name"]
+        ),
+        None,
+    )
     return request.app.state.templates.TemplateResponse(
         request=request,
         name="company_detail.html",
@@ -267,7 +276,7 @@ def _detail_response(
             "company": company,
             "evidences": repository.list_evidence(company_id),
             "activities": activities,
-            "latest_activity": activities[0] if activities else None,
+            "latest_contact_activity": latest_contact_activity,
             "format_datetime": format_local_datetime,
             "error": error,
             "followup_values": followup_values,

@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 import lead_agent.web.routes.sales as sales_routes
 from lead_agent.models import Company
 from lead_agent.pipeline import SalesPipeline
-from lead_agent.web.presentation import normalize_public_phone
+from lead_agent.web.presentation import format_local_datetime, normalize_public_phone
 
 from .conftest import _csrf
 
@@ -107,7 +107,7 @@ def test_company_detail_shows_escaped_operator_in_warning_and_timeline(
     assert "已联系采购" in response.text
 
 
-def test_company_detail_uses_operator_fallback_for_historical_activity(
+def test_company_detail_keeps_missing_operator_in_timeline_without_contact_warning(
     authenticated_sales_client,
 ):
     repository = authenticated_sales_client.app.state.repository
@@ -127,9 +127,78 @@ def test_company_detail_uses_operator_fallback_for_historical_activity(
     response = authenticated_sales_client.get(f"/companies/{company_id}")
 
     assert response.status_code == 200
-    assert "避免重复联系" in response.text
-    assert response.text.count("未知操作者") == 2
+    assert "避免重复联系" not in response.text
+    assert response.text.count("未知操作者") == 1
     assert "历史跟进" in response.text
+
+
+def test_latest_contact_survives_newer_admin_verify_and_timeline_stays_newest_first(
+    authenticated_admin_client,
+):
+    client = authenticated_admin_client
+    repository = client.app.state.repository
+    company_id = repository.upsert_company(Company(name="运行时协作客户"))
+    admin = repository.get_user_by_username("admin")
+    csrf = _csrf(client, f"/companies/{company_id}")
+
+    followup = client.post(
+        f"/companies/{company_id}/followups",
+        data={
+            "csrf_token": csrf,
+            "stage": "contacted",
+            "result": "已联系采购负责人",
+            "notes": "下周发送方案",
+            "next_action_at": "",
+        },
+        follow_redirects=False,
+    )
+    verified = client.post(
+        f"/admin/companies/{company_id}/verify",
+        data={"csrf_token": csrf},
+    )
+
+    assert followup.status_code == 303
+    assert verified.status_code == 200
+    activities = repository.list_activities(company_id)
+    contact = next(
+        activity for activity in activities if activity["activity_type"] == "followup"
+    )
+    response = client.get(f"/companies/{company_id}")
+    soup = BeautifulSoup(response.text, "html.parser")
+    warning = soup.select_one('[aria-labelledby="duplicate-contact-title"]')
+    timeline = [
+        item.get_text(" ", strip=True) for item in soup.select(".activity-log li")
+    ]
+
+    assert response.status_code == 200
+    assert warning is not None
+    warning_text = warning.get_text(" ", strip=True)
+    assert str(admin["display_name"]) in warning_text
+    assert format_local_datetime(contact["activity_at"]) in warning_text
+    assert "已联系采购负责人" in warning_text
+    assert "管理员已核验企业公开信息" not in warning_text
+    assert "管理员已核验企业公开信息" in timeline[0]
+    assert "已联系采购负责人" in timeline[1]
+
+
+def test_company_detail_has_no_contact_warning_for_audit_only_history(
+    authenticated_admin_client,
+):
+    client = authenticated_admin_client
+    repository = client.app.state.repository
+    company_id = repository.upsert_company(Company(name="仅核验客户"))
+    csrf = _csrf(client, f"/companies/{company_id}")
+
+    verified = client.post(
+        f"/admin/companies/{company_id}/verify",
+        data={"csrf_token": csrf},
+    )
+    response = client.get(f"/companies/{company_id}")
+
+    assert verified.status_code == 200
+    assert response.status_code == 200
+    assert "避免重复联系" not in response.text
+    assert "管理员已核验企业公开信息" in response.text
 
 
 def test_hx_search_returns_recognized_and_unknown_conditions(
