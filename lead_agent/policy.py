@@ -4,6 +4,7 @@ import ipaddress
 import posixpath
 import socket
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlunparse
 
@@ -18,11 +19,25 @@ NON_HTML_EXTENSIONS = {
 }
 
 
+@dataclass(frozen=True)
+class ValidatedPublicURL:
+    url: str
+    addresses: tuple[tuple[Any, ...], ...]
+
+
 def validate_public_seed_url(
     url: str,
     resolver: Callable[..., list[tuple[Any, ...]]] = socket.getaddrinfo,
 ) -> str:
     """Return a normalized public HTTP(S) URL or reject it as unsafe."""
+    return validate_public_url_target(url, resolver=resolver).url
+
+
+def validate_public_url_target(
+    url: str,
+    resolver: Callable[..., list[tuple[Any, ...]]] = socket.getaddrinfo,
+) -> ValidatedPublicURL:
+    """Return a normalized URL and the exact public addresses validated for it."""
     value = str(url)
     if value != value.strip() or any(ord(character) < 32 for character in value):
         raise ValueError("采集入口必须是完整的 HTTP 或 HTTPS 地址")
@@ -69,7 +84,7 @@ def validate_public_seed_url(
             or address.is_unspecified
         ):
             raise ValueError("采集入口不能解析到本地、私有或特殊地址")
-    return normalize_url(value)
+    return ValidatedPublicURL(normalize_url(value), tuple(answers))
 
 
 def normalize_url(url: str) -> str:

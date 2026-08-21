@@ -13,6 +13,7 @@ from ..crawl_manager import CrawlManager
 from ..policy import validate_public_seed_url
 from ..repository import LeadRepository
 from .config import WebSettings, load_settings
+from .one_time_secrets import OneTimeSecretStore
 from .routes.admin import router as admin_router
 from .routes.auth import router as auth_router
 from .routes.sales import router as sales_router
@@ -43,6 +44,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         directory=Path(__file__).parent / "templates"
     )
     app.state.seed_url_validator = validate_public_seed_url
+    app.state.one_time_secrets = OneTimeSecretStore()
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.session_secret,

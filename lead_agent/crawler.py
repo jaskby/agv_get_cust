@@ -4,13 +4,17 @@ import re
 import time
 import ssl
 import socket
+from functools import partial
+from http.client import HTTPConnection, HTTPSConnection
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.request import (
     HTTPRedirectHandler,
+    HTTPHandler,
     HTTPSHandler,
+    ProxyHandler,
     Request,
     build_opener,
 )
@@ -19,7 +23,12 @@ from bs4 import BeautifulSoup
 
 from .config import CrawlConfig, SeedSource
 from .extraction import PageExtraction, extract_page
-from .policy import CrawlPolicy, validate_public_seed_url
+from .policy import (
+    CrawlPolicy,
+    ValidatedPublicURL,
+    validate_public_seed_url,
+    validate_public_url_target,
+)
 
 
 @dataclass
@@ -65,18 +74,106 @@ class _PublicRedirectHandler(HTTPRedirectHandler):
         )
 
 
+class _PinnedHTTPConnection(HTTPConnection):
+    def __init__(self, *args, validated_target: ValidatedPublicURL, **kwargs):
+        self._validated_target = validated_target
+        super().__init__(*args, **kwargs)
+
+    def connect(self) -> None:
+        self.sock = _connect_validated_target(
+            self._validated_target,
+            self.timeout,
+            self.source_address,
+        )
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(HTTPSConnection):
+    def __init__(self, *args, validated_target: ValidatedPublicURL, **kwargs):
+        self._validated_target = validated_target
+        super().__init__(*args, **kwargs)
+
+    def connect(self) -> None:
+        self.sock = _connect_validated_target(
+            self._validated_target,
+            self.timeout,
+            self.source_address,
+        )
+        server_hostname = self.host
+        if self._tunnel_host:
+            self._tunnel()
+            server_hostname = self._tunnel_host
+        self.sock = self._context.wrap_socket(
+            self.sock,
+            server_hostname=server_hostname,
+        )
+
+
+class _PinnedHTTPHandler(HTTPHandler):
+    def __init__(self, targets: "_PinnedTargets") -> None:
+        super().__init__()
+        self._targets = targets
+
+    def http_open(self, req):
+        target = self._targets.get(req.full_url)
+        return self.do_open(
+            partial(_PinnedHTTPConnection, validated_target=target),
+            req,
+        )
+
+
+class _PinnedHTTPSHandler(HTTPSHandler):
+    def __init__(self, targets: "_PinnedTargets", context: ssl.SSLContext) -> None:
+        super().__init__(context=context)
+        self._targets = targets
+
+    def https_open(self, req):
+        target = self._targets.get(req.full_url)
+        return self.do_open(
+            partial(_PinnedHTTPSConnection, validated_target=target),
+            req,
+            context=self._context,
+            check_hostname=self._check_hostname,
+        )
+
+
+class _PinnedTargets:
+    def __init__(
+        self,
+        initial: ValidatedPublicURL,
+        validator: Callable[[str], ValidatedPublicURL],
+    ) -> None:
+        self._validator = validator
+        self._targets = {_origin(initial.url): initial}
+
+    def pin(self, url: str) -> str:
+        target = self._validator(url)
+        self._targets[_origin(target.url)] = target
+        return target.url
+
+    def get(self, url: str) -> ValidatedPublicURL:
+        try:
+            return self._targets[_origin(url)]
+        except KeyError as exc:
+            raise ValueError("请求目标尚未安全解析") from exc
+
+
 class PublicSiteCrawler:
     def __init__(
         self,
         config: CrawlConfig,
         *,
         url_validator: Callable[[str], str] | None = None,
-        resolver: Callable[..., list[tuple[Any, ...]]] = socket.getaddrinfo,
+        resolver: Callable[..., list[tuple[Any, ...]]] | None = None,
     ):
         self.config = config
         self.policy = CrawlPolicy(config)
+        self._resolver = resolver or socket.getaddrinfo
+        self._custom_url_validator = url_validator
+        self._offline_validator_only = url_validator is not None and resolver is None
         self._url_validator = url_validator or (
-            lambda url: validate_public_seed_url(url, resolver=resolver)
+            lambda url: validate_public_seed_url(url, resolver=self._resolver)
         )
 
     def crawl(
@@ -111,16 +208,18 @@ class PublicSiteCrawler:
                 pages_seen_before_fetch = len(seen)
                 seen.add(url)
                 try:
-                    safe_url = self._url_validator(url)
                     if fetcher is None:
+                        target = self._validate_target(url)
+                        safe_url = target.url
                         html = self._fetch_validated(
-                            safe_url,
+                            target,
                             self.config,
                             seed_url=seed.url,
                             depth=depth,
                             pages_seen=pages_seen_before_fetch,
                         )
                     else:
+                        safe_url = self._url_validator(url)
                         html = fetcher(safe_url, self.config)
                     interstitial_reason = _access_interstitial_reason(html)
                     if interstitial_reason:
@@ -148,35 +247,39 @@ class PublicSiteCrawler:
         return result
 
     def _fetch(self, url: str, config: CrawlConfig) -> str:
-        safe_url = self._url_validator(url)
+        target = self._validate_target(url)
         return self._fetch_validated(
-            safe_url,
+            target,
             config,
-            seed_url=safe_url,
+            seed_url=target.url,
             depth=0,
             pages_seen=0,
         )
 
     def _fetch_validated(
         self,
-        safe_url: str,
+        target: ValidatedPublicURL,
         config: CrawlConfig,
         *,
         seed_url: str,
         depth: int,
         pages_seen: int,
     ) -> str:
+        safe_url = target.url
         request = Request(safe_url, headers={"User-Agent": config.user_agent, "Accept": "text/html,application/xhtml+xml"})
         context = _verified_ssl_context()
+        targets = _PinnedTargets(target, self._validate_target)
         opener = build_opener(
             _PublicRedirectHandler(
-                url_validator=self._url_validator,
+                url_validator=targets.pin,
                 policy=self.policy,
                 seed_url=seed_url,
                 depth=depth,
                 pages_seen=pages_seen,
             ),
-            HTTPSHandler(context=context),
+            ProxyHandler({}),
+            _PinnedHTTPHandler(targets),
+            _PinnedHTTPSHandler(targets, context),
         )
         with opener.open(request, timeout=config.timeout_seconds) as response:
             content_type = response.headers.get_content_type()
@@ -187,6 +290,45 @@ class PublicSiteCrawler:
                 raise ValueError("response exceeds configured size limit")
             charset = response.headers.get_content_charset() or "utf-8"
             return raw.decode(charset, errors="replace")
+
+    def _validate_target(self, url: str) -> ValidatedPublicURL:
+        value = self._custom_url_validator(url) if self._custom_url_validator else url
+        if self._offline_validator_only:
+            return ValidatedPublicURL(value, ())
+        return validate_public_url_target(value, resolver=self._resolver)
+
+
+def _origin(url: str) -> tuple[str, str, int]:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return scheme, hostname, port
+
+
+def _connect_validated_target(
+    target: ValidatedPublicURL,
+    timeout: object,
+    source_address: tuple[str, int] | None,
+):
+    last_error: OSError | None = None
+    for family, socktype, proto, _canonname, sockaddr in target.addresses:
+        candidate = socket.socket(family, socktype, proto)
+        try:
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                candidate.settimeout(timeout)
+            if source_address:
+                candidate.bind(source_address)
+            candidate.connect(sockaddr)
+            return candidate
+        except OSError as exc:
+            last_error = exc
+            candidate.close()
+    if last_error is not None:
+        raise last_error
+    raise OSError("采集入口域名无法安全解析")
 
 
 def _verified_ssl_context() -> ssl.SSLContext:

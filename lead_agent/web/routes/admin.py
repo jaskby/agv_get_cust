@@ -151,7 +151,15 @@ def retry_crawl_failures(
 @router.get("/users", response_class=Response)
 def users_page(request: Request) -> Response:
     user = require_admin(request)
-    return _users_response(request, user)
+    token = request.session.pop("temporary_password_result", "")
+    temporary_password = (
+        request.app.state.one_time_secrets.pop(token) if token else ""
+    )
+    return _users_response(
+        request,
+        user,
+        temporary_password=temporary_password,
+    )
 
 
 @router.post("/users", response_class=Response)
@@ -183,11 +191,7 @@ def create_sales_user(
         )
     except UserConflictError as exc:
         return _users_response(request, user, str(exc), 400)
-    return _users_response(
-        request,
-        user,
-        temporary_password=temporary_password,
-    )
+    return _temporary_password_redirect(request, temporary_password)
 
 
 @router.post("/users/{user_id}/toggle", response_class=Response)
@@ -236,11 +240,7 @@ def reset_sales_password(
         password_hash,
         datetime.now(timezone.utc),
     )
-    return _users_response(
-        request,
-        user,
-        temporary_password=temporary_password,
-    )
+    return _temporary_password_redirect(request, temporary_password)
 
 
 @router.post("/companies/{company_id}/assign", response_class=Response)
@@ -385,7 +385,7 @@ def _users_response(
     status_code: int = 200,
     temporary_password: str = "",
 ) -> Response:
-    return request.app.state.templates.TemplateResponse(
+    response = request.app.state.templates.TemplateResponse(
         request=request,
         name="admin/users.html",
         context={
@@ -397,6 +397,20 @@ def _users_response(
         },
         status_code=status_code,
     )
+    if temporary_password:
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _temporary_password_redirect(
+    request: Request,
+    temporary_password: str,
+) -> RedirectResponse:
+    token = request.app.state.one_time_secrets.put(temporary_password)
+    request.session["temporary_password_result"] = token
+    response = RedirectResponse("/admin/users", status_code=303)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _temporary_password() -> str:

@@ -146,6 +146,7 @@ class CrawlManager:
 
     def _run_worker(self, run_id: int, queued: list[_QueuedSeed]) -> None:
         try:
+            persisted_failure_count = 0
             try:
                 result = _invoke_runner(
                     self._runner,
@@ -155,7 +156,13 @@ class CrawlManager:
                 )
                 counts, failures = _runner_result(result, queued)
             except Exception as exc:
-                counts = (0, 0, 0)
+                progress = self.repository.get_crawl_run(run_id)
+                counts = (
+                    int(progress["pages_seen"]),
+                    int(progress["pages_saved"]),
+                    int(progress["pages_skipped"]),
+                )
+                persisted_failure_count = int(progress["failures"])
                 failures = [
                     {
                         "source_id": item.source_id,
@@ -172,7 +179,7 @@ class CrawlManager:
                     str(failure["error"]),
                 )
             pages_seen, pages_saved, pages_skipped = counts
-            failure_count = len(failures)
+            failure_count = max(len(failures), persisted_failure_count)
             if failure_count == 0:
                 status = "completed"
                 message = "采集完成"

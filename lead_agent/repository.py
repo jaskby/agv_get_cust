@@ -894,8 +894,11 @@ class LeadRepository:
         with self._connect() as db:
             cursor = db.execute(
                 """UPDATE crawl_runs SET
-                    finished_at = ?, status = ?, pages_seen = ?, pages_saved = ?,
-                    pages_skipped = ?, failures = ?, message = ?
+                    finished_at = ?, status = ?,
+                    pages_seen = MAX(pages_seen, ?),
+                    pages_saved = MAX(pages_saved, ?),
+                    pages_skipped = MAX(pages_skipped, ?),
+                    failures = MAX(failures, ?), message = ?
                 WHERE id = ?""",
                 (
                     utc_now(),
@@ -1089,7 +1092,7 @@ class LeadRepository:
             ):
                 raise ValueError("只有已启用的管理员可以合并企业")
             companies = db.execute(
-                "SELECT id FROM companies WHERE id IN (?, ?)",
+                "SELECT id, duplicate_of_id FROM companies WHERE id IN (?, ?)",
                 (duplicate_id, keep_id),
             ).fetchall()
             if len(companies) != 2:
@@ -1099,6 +1102,14 @@ class LeadRepository:
                     else keep_id
                 )
                 raise KeyError(missing_id)
+            if any(row["duplicate_of_id"] is not None for row in companies):
+                raise ValueError("已合并的企业不能再次参与合并")
+            merged_descendant = db.execute(
+                "SELECT id FROM companies WHERE duplicate_of_id = ? LIMIT 1",
+                (duplicate_id,),
+            ).fetchone()
+            if merged_descendant is not None:
+                raise ValueError("该企业已有已合并项，不能形成合并链")
 
             db.execute(
                 """INSERT OR IGNORE INTO company_tags(company_id, tag)

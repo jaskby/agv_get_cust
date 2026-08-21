@@ -186,30 +186,54 @@ def test_sales_user_creation_and_reset_show_temporary_password_once(
             "display_name": "新销售",
             "csrf_token": csrf,
         },
+        follow_redirects=False,
     )
-    assert created.status_code == 200
-    temporary_password = _temporary_password(created.text)
+    assert created.status_code == 303
+    assert created.headers["cache-control"] == "no-store"
+    assert created.headers["location"] == "/admin/users"
+
+    create_result = client.get(created.headers["location"])
+    assert create_result.status_code == 200
+    assert create_result.headers["cache-control"] == "no-store"
+    temporary_password = _temporary_password(create_result.text)
     assert len(temporary_password) == 16
-    assert created.text.count(temporary_password) == 1
+    assert create_result.text.count(temporary_password) == 1
     user = repo.get_user_by_username("new-sales")
     assert user["password_hash"].startswith("$argon2id$")
     assert temporary_password not in user["password_hash"]
     assert PasswordHasher().verify(user["password_hash"], temporary_password)
     assert user["must_change_password"] == 1
     assert temporary_password not in caplog.text
+    created_hash = user["password_hash"]
+
+    refreshed_create = client.get("/admin/users")
+    assert 'id="temporary-password"' not in refreshed_create.text
+    assert repo.get_user(int(user["id"]))["password_hash"] == created_hash
 
     reset = client.post(
         f"/admin/users/{user['id']}/reset-password",
         data={"csrf_token": csrf},
+        follow_redirects=False,
     )
-    assert reset.status_code == 200
-    reset_password = _temporary_password(reset.text)
+    assert reset.status_code == 303
+    assert reset.headers["cache-control"] == "no-store"
+    assert reset.headers["location"] == "/admin/users"
+
+    reset_result = client.get(reset.headers["location"])
+    assert reset_result.status_code == 200
+    assert reset_result.headers["cache-control"] == "no-store"
+    reset_password = _temporary_password(reset_result.text)
     assert len(reset_password) == 16
-    assert reset.text.count(reset_password) == 1
+    assert reset_result.text.count(reset_password) == 1
     reset_user = repo.get_user(int(user["id"]))
     assert PasswordHasher().verify(reset_user["password_hash"], reset_password)
     assert reset_user["must_change_password"] == 1
     assert reset_password not in caplog.text
+    reset_hash = reset_user["password_hash"]
+
+    refreshed_reset = client.get("/admin/users")
+    assert 'id="temporary-password"' not in refreshed_reset.text
+    assert repo.get_user(int(user["id"]))["password_hash"] == reset_hash
 
 
 def test_sales_user_requires_unique_username_and_display_name(
@@ -444,6 +468,27 @@ def test_merge_rejects_invalid_input_and_rolls_back_if_audit_fails(
     assert repo.get_company(duplicate_id)["sales_stage"] == "pending"
     assert repo.get_tags(duplicate_id) == ["WMS"]
     assert repo.get_tags(kept_id) == []
+
+
+def test_merge_rejects_reverse_merges_and_chains(tmp_path):
+    repo = LeadRepository(tmp_path / "merge-cycles.sqlite3")
+    admin_id = repo.create_user("admin", "管理员", "hash", "admin", True, False)
+    company_a = repo.upsert_company(Company(name="企业 A"))
+    company_b = repo.upsert_company(Company(name="企业 B"))
+    company_c = repo.upsert_company(Company(name="企业 C"))
+
+    repo.merge_company(company_a, company_b, admin_id, "A 合并到 B")
+
+    with pytest.raises(ValueError, match="已合并"):
+        repo.merge_company(company_b, company_a, admin_id, "反向合并")
+    with pytest.raises(ValueError, match="已合并"):
+        repo.merge_company(company_b, company_c, admin_id, "形成合并链")
+    with pytest.raises(ValueError, match="已合并"):
+        repo.merge_company(company_c, company_a, admin_id, "保留项不是根")
+
+    assert repo.get_company(company_a)["duplicate_of_id"] == company_b
+    assert repo.get_company(company_b)["duplicate_of_id"] is None
+    assert repo.get_company(company_c)["duplicate_of_id"] is None
 
 
 def test_duplicate_candidate_can_be_dismissed_with_audit(

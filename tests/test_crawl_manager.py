@@ -148,6 +148,49 @@ def test_running_counts_are_persisted_before_the_runner_finishes(tmp_path):
     assert (finished["pages_seen"], finished["pages_saved"]) == (4, 2)
 
 
+def test_runner_exception_preserves_incremental_progress_maxima(tmp_path):
+    repo = LeadRepository(tmp_path / "failed-progress.sqlite3")
+    admin_id = repo.create_user("admin", "管理员", "hash", "admin", True, False)
+    source_id = repo.create_crawl_source(
+        "入口",
+        "https://public.example/",
+        "company_url",
+        admin_id,
+    )
+
+    def runner(seeds, run_id, progress):
+        progress(
+            {
+                "pages_seen": 5,
+                "companies_saved": 3,
+                "skipped_urls": 2,
+                "failures": 1,
+            }
+        )
+        progress(
+            {
+                "pages_seen": 4,
+                "companies_saved": 2,
+                "skipped_urls": 1,
+                "failures": 0,
+            }
+        )
+        raise RuntimeError("runner stopped after progress")
+
+    manager = CrawlManager(repo, runner=runner, url_validator=_public_url)
+    run_id = manager.start([source_id], requested_by_user_id=admin_id)
+    manager.wait(run_id, timeout=2)
+
+    run = repo.get_crawl_run(run_id)
+    assert run["status"] == "partial"
+    assert (
+        run["pages_seen"],
+        run["pages_saved"],
+        run["pages_skipped"],
+        run["failures"],
+    ) == (5, 3, 2, 1)
+
+
 def test_lead_agent_reports_crawl_and_save_progress_to_production_callback(
     tmp_path,
 ):

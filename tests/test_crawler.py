@@ -1,4 +1,5 @@
 import ssl
+import socket
 from urllib.request import Request
 
 import pytest
@@ -68,6 +69,135 @@ def test_crawler_accepts_an_injected_resolver_for_offline_validation():
 
     assert len(result.pages) == 1
     assert resolved == [("public.example", 443)]
+
+
+@pytest.mark.parametrize("scheme", ("http", "https"))
+def test_network_connection_uses_the_immediately_validated_ip_without_reresolving(
+    monkeypatch,
+    scheme,
+):
+    from lead_agent.crawler import _PinnedHTTPConnection, _PinnedHTTPSConnection
+
+    resolver_calls = []
+
+    def rebinding_resolver(host, port, *args, **kwargs):
+        resolver_calls.append((host, port))
+        address = "93.184.216.34" if len(resolver_calls) == 1 else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    connected = []
+
+    class FakeSocket:
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
+        def bind(self, source_address):
+            raise AssertionError("unexpected source bind")
+
+        def connect(self, address):
+            connected.append(address)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("lead_agent.crawler.socket.socket", lambda *args: FakeSocket())
+    crawler = PublicSiteCrawler(CrawlConfig(), resolver=rebinding_resolver)
+    target = crawler._validate_target(f"{scheme}://public.example/")
+
+    if scheme == "http":
+        connection = _PinnedHTTPConnection(
+            "public.example",
+            timeout=2,
+            validated_target=target,
+        )
+    else:
+        wrapped = []
+
+        class FakeContext:
+            def wrap_socket(self, sock, server_hostname):
+                wrapped.append(server_hostname)
+                return sock
+
+        connection = _PinnedHTTPSConnection(
+            "public.example",
+            timeout=2,
+            context=FakeContext(),
+            validated_target=target,
+        )
+
+    connection.connect()
+
+    assert resolver_calls == [("public.example", 80 if scheme == "http" else 443)]
+    assert connected == [("93.184.216.34", 80 if scheme == "http" else 443)]
+    if scheme == "https":
+        assert wrapped == ["public.example"]
+
+
+def test_redirect_connection_uses_its_validated_answer_not_a_second_dns_answer(
+    monkeypatch,
+):
+    from lead_agent.crawler import (
+        _PinnedHTTPConnection,
+        _PinnedTargets,
+        _PublicRedirectHandler,
+    )
+
+    resolver_answers = iter(("93.184.216.34", "93.184.216.35", "127.0.0.1"))
+    resolver_calls = []
+
+    def rebinding_resolver(host, port, *args, **kwargs):
+        resolver_calls.append((host, port))
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                (next(resolver_answers), port),
+            )
+        ]
+
+    connected = []
+
+    class FakeSocket:
+        def settimeout(self, timeout):
+            pass
+
+        def connect(self, address):
+            connected.append(address)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("lead_agent.crawler.socket.socket", lambda *args: FakeSocket())
+    crawler = PublicSiteCrawler(CrawlConfig(), resolver=rebinding_resolver)
+    initial = crawler._validate_target("http://public.example/")
+    targets = _PinnedTargets(initial, crawler._validate_target)
+    handler = _PublicRedirectHandler(
+        url_validator=targets.pin,
+        policy=CrawlPolicy(CrawlConfig()),
+        seed_url="http://public.example/",
+        depth=0,
+        pages_seen=1,
+    )
+    redirect = handler.redirect_request(
+        Request("http://public.example/"),
+        None,
+        302,
+        "Found",
+        {},
+        "http://public.example/next",
+    )
+    target = targets.get(redirect.full_url)
+
+    _PinnedHTTPConnection(
+        "public.example",
+        timeout=2,
+        validated_target=target,
+    ).connect()
+
+    assert resolver_calls == [("public.example", 80), ("public.example", 80)]
+    assert connected == [("93.184.216.35", 80)]
 
 
 def test_https_fetch_uses_a_verified_ca_context(monkeypatch):
