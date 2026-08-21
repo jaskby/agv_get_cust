@@ -273,6 +273,31 @@ def test_form_only_login_interstitial_stops_before_extraction_or_traversal(
 
 
 @pytest.mark.parametrize(
+    "ordinary_form",
+    (
+        '<form action="/authors/search"><input name="query"><button>Search</button></form>',
+        '<form class="session-filter"><select name="year"><option>2026</option></select></form>',
+    ),
+)
+def test_ordinary_auth_or_session_substrings_are_not_login_interstitials(
+    ordinary_form,
+):
+    crawler = PublicSiteCrawler(
+        CrawlConfig(max_depth=0, delay_seconds=0),
+        url_validator=lambda url: url,
+    )
+    html = f"<html><body><h1>Public directory</h1>{ordinary_form}</body></html>"
+
+    result = crawler.crawl(
+        [SeedSource("https://public.example/")],
+        fetcher=lambda url, config: html,
+    )
+
+    assert [page.url for page in result.pages] == ["https://public.example/"]
+    assert result.failures == []
+
+
+@pytest.mark.parametrize(
     "captcha_markup",
     (
         '<div class="g-recaptcha" data-sitekey="public-key"></div>',

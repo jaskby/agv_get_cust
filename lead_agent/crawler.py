@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 import ssl
 import socket
@@ -248,16 +249,23 @@ def _has_login_structure(soup: BeautifulSoup) -> bool:
     if soup.select_one('input[type="password"], input[autocomplete="current-password"]'):
         return True
 
-    login_markers = ("login", "log-in", "signin", "sign-in", "auth", "session")
     for form in soup.find_all("form"):
-        attributes = " ".join(
-            " ".join(value) if isinstance(value, list) else str(value)
-            for name in ("id", "class", "name", "action")
-            if (value := form.get(name))
-        ).casefold()
-        if any(marker in attributes for marker in login_markers):
-            return True
+        for name in ("id", "class", "name", "action"):
+            value = form.get(name)
+            if value and _has_login_identifier(value):
+                return True
     return False
+
+
+def _has_login_identifier(value: str | list[str]) -> bool:
+    text = " ".join(value) if isinstance(value, list) else value
+    tokens = re.findall(r"[a-z0-9]+", text.casefold())
+    if any(token in {"login", "signin", "logon", "signon"} for token in tokens):
+        return True
+    return any(
+        pair in {("log", "in"), ("sign", "in"), ("log", "on"), ("sign", "on")}
+        for pair in zip(tokens, tokens[1:])
+    )
 
 
 def _has_captcha_structure(soup: BeautifulSoup) -> bool:
