@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>{% block title %}叉路 · AGV 销售获客{% endblock %}</title>
+    <link rel="stylesheet" href="/static/css/app.css">
+    <script src="/static/vendor/htmx.min.js" defer></script>
+    <script src="/static/js/app.js" defer></script>
+  </head>
+  <body class="{% if user %}app-page{% else %}login-page{% endif %}">
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
+    {% if user %}
+      <div class="app-shell">
+        <aside class="site-sidebar" aria-label="应用侧栏">
+          <a class="site-brand" href="/app" aria-label="叉路销售工作台首页">
+            <span class="site-brand__mark" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span><strong>叉路</strong><small>AGV 销售调度</small></span>
+          </a>
+          <div class="operator-card">
+            <span class="operator-card__label">当前调度员</span>
+            <strong>{{ user.display_name }}</strong>
+            <span>{{ "管理员" if user.role == "admin" else "销售" }}</span>
+          </div>
+          <nav class="site-nav" aria-label="主要导航">
+            <a href="/app"{% if request.url.path == "/app" %} aria-current="page"{% endif %}><span>工作台</span><small>01</small></a>
+            <a href="/companies"{% if request.url.path.startswith("/companies") %} aria-current="page"{% endif %}><span>客户路线</span><small>02</small></a>
+            <a href="/followups"{% if request.url.path == "/followups" %} aria-current="page"{% endif %}><span>今日跟进</span><small>03</small></a>
+            {% if user.role == "admin" %}
+              <p class="site-nav__group">管理调度</p>
+              <a href="/admin/sources"{% if request.url.path == "/admin/sources" %} aria-current="page"{% endif %}><span>采集入口</span><small>A1</small></a>
+              <a href="/admin/crawls"{% if request.url.path.startswith("/admin/crawls") %} aria-current="page"{% endif %}><span>采集运行</span><small>A2</small></a>
+              <a href="/admin/users"{% if request.url.path == "/admin/users" %} aria-current="page"{% endif %}><span>销售用户</span><small>A3</small></a>
+            {% endif %}
+          </nav>
+          <div class="sidebar-actions">
+            <a href="/account/password">修改密码</a>
+            <form method="post" action="/logout">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="text-button" type="submit">退出登录</button>
+            </form>
+          </div>
+        </aside>
+
+        <header class="mobile-topbar">
+          <a class="mobile-brand" href="/app"><strong>叉路</strong><span>AGV 销售调度</span></a>
+          <button class="icon-button" type="button" data-menu-toggle aria-expanded="false" aria-controls="account-panel">
+            <span class="sr-only">打开账号菜单</span><span aria-hidden="true">{{ user.display_name[:1] }}</span>
+          </button>
+        </header>
+
+        <aside class="account-panel" id="account-panel" data-account-panel hidden aria-label="账号菜单">
+          <div>
+            <p><strong>{{ user.display_name }}</strong><br><span>{{ "管理员" if user.role == "admin" else "销售" }}</span></p>
+            <a href="/account/password">修改密码</a>
+            {% if user.role == "admin" %}
+              <a href="/admin/sources">管理采集入口</a>
+              <a href="/admin/crawls">查看采集运行</a>
+              <a href="/admin/users">管理销售用户</a>
+            {% endif %}
+            <form method="post" action="/logout">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit">退出登录</button>
+            </form>
+          </div>
+        </aside>
+
+    {% endif %}
+    <main id="main-content" class="site-main{% if not user %} login-main{% endif %}" tabindex="-1">{% block content %}{% endblock %}</main>
+    {% if user %}
+        <nav class="mobile-nav" aria-label="手机主要导航">
+          <a href="/app"{% if request.url.path == "/app" %} aria-current="page"{% endif %}><span aria-hidden="true">⌂</span><small>找客户</small></a>
+          <a href="/companies"{% if request.url.path.startswith("/companies") %} aria-current="page"{% endif %}><span aria-hidden="true">▦</span><small>客户库</small></a>
+          <a href="/followups"{% if request.url.path == "/followups" %} aria-current="page"{% endif %}><span aria-hidden="true">↗</span><small>跟进</small></a>
+          <button type="button" data-menu-toggle aria-expanded="false" aria-controls="account-panel"><span aria-hidden="true">●</span><small>我的</small></button>
+        </nav>
+      </div>
+    {% endif %}
+  </body>
+</html>

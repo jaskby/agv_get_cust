@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block title %}登录 · 叉路{% endblock %}
+
+{% block content %}
+  <section class="login-card" aria-labelledby="login-title">
+    <div class="login-card__identity">
+      <div>
+        <p class="dispatch-header__eyebrow">AGV SALES DISPATCH</p>
+        <h1>叉路</h1>
+        <p>把公开线索排成一条清楚、可核验的销售路线。</p>
+      </div>
+      <ol class="login-card__route" aria-label="销售工作路线">
+        <li>描述目标客户</li><li>核验公开来源</li><li>安排下一次行动</li>
+      </ol>
+    </div>
+    <div class="login-card__form">
+      <p class="route-header__eyebrow">调度入口</p>
+      <h2 id="login-title">登录销售工作台</h2>
+      <p>使用管理员提供的账号继续。</p>
+      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+      <form method="post" action="/login">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <p><label for="username">用户名</label><input id="username" name="username" type="text" value="{{ username }}" autocomplete="username" required autofocus></p>
+        <p><label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required></p>
+        <button type="submit">登录工作台</button>
+      </form>
+    </div>
+  </section>
+{% endblock %}

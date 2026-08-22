@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+
+{% block title %}无法访问 · 叉路{% endblock %}
+
+{% block content %}
+  <section aria-labelledby="error-title">
+    <h1 id="error-title">无法访问此页面</h1>
+    <p>{{ message }}</p>
+  </section>
+{% endblock %}

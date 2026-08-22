@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "integrator-lead-agent"
+version = "0.1.0"
+description = "Local public-source lead agent for logistics automation integrators"
+requires-python = ">=3.11"
+dependencies = [
+  "argon2-cffi>=25,<26",
+  "beautifulsoup4>=4.12",
+  "fastapi>=0.116,<1",
+  "httpx>=0.28,<1",
+  "itsdangerous>=2.2,<3",
+  "jinja2>=3.1,<4",
+  "lxml>=5.0",
+  "openpyxl>=3.1",
+  "pandas>=2.0",
+  "python-multipart>=0.0.20,<1",
+  "PyYAML>=6.0",
+  "Scrapy>=2.11",
+  "streamlit>=1.35",
+  "uvicorn[standard]>=0.35,<1",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0", "pytest-httpserver>=1.0"]
+
+[project.scripts]
+lead-agent = "lead_agent.cli:main"
+lead-agent-backup = "scripts.backup_sqlite:main"
+lead-agent-bootstrap = "scripts.bootstrap_admin:main"
+lead-agent-restore = "scripts.restore_sqlite:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.setuptools.packages.find]
+where = ["."]
+
+[tool.setuptools.package-data]
+"lead_agent.web" = [
+  "templates/*.html",
+  "templates/errors/*.html",
+  "templates/partials/*.html",
+  "templates/admin/*.html",
+  "static/css/*.css",
+  "static/js/*.js",
+  "static/vendor/*",
+  "static/fonts/*",
+]

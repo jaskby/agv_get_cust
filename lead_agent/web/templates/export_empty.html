@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+
+{% block title %}没有可导出的客户 · 叉路{% endblock %}
+
+{% block content %}
+  <section class="export-error" aria-labelledby="export-error-title">
+    <p class="route-node">导出未发车</p>
+    <h1 id="export-error-title">没有可导出的客户</h1>
+    <p>未生成文件，请重新筛选后再试；也可以返回客户路线调整筛选条件。</p>
+    <p>如果你确认应该有结果，请联系管理员检查客户数据和安全锁状态。</p>
+    <p><a href="/companies">返回客户路线</a></p>
+  </section>
+{% endblock %}

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block title %}待跟进路线 · 叉路{% endblock %}
+
+{% block content %}
+  <header class="route-header">
+    <p class="route-header__eyebrow">路径节点</p>
+    <h1>待跟进路线</h1>
+    <p>这里只列出分配给你的到期任务；安全锁和无效客户不会进入路线。</p>
+  </header>
+
+  <section class="followup-route" aria-labelledby="due-followups-title">
+    <h2 id="due-followups-title">今天需要推进</h2>
+    {% if due_followups %}
+      <ol class="followup-route__list">
+        {% for company in due_followups %}
+          <li class="followup-route__stop">
+            <article>
+              <h3><a href="/companies/{{ company.id }}">{{ company.name }}</a></h3>
+              <p>当前节点：{{ company.sales_stage }} · 计划时间：{{ format_datetime(company.next_action_at) }}</p>
+            </article>
+          </li>
+        {% endfor %}
+      </ol>
+    {% else %}
+      <div class="empty-state">
+        <h2>当前没有到期任务</h2>
+        <p>去客户路线选择下一站，完成联系后设置下一次行动时间。</p>
+        <p><a href="/companies">查看客户路线</a></p>
+      </div>
+    {% endif %}
+  </section>
+{% endblock %}

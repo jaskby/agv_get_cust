@@ -1,0 +1,30 @@
+# 已核验可公开访问的小样本入口（2026-08-12）。
+# 首次测试只采集每个站点首页，避免对目标站点造成压力。
+seeds:
+  -
+    name: 南京大鹿智造科技有限公司
+    url: https://www.wmswcs.com/zh
+    source_type: company_url
+  -
+    name: 铂途AI
+    url: https://www.bootuai.com/
+    source_type: company_url
+  -
+    name: 壹号智能
+    url: https://www.ehointelligence.com/
+    source_type: company_url
+  -
+    name: 通天晓软件
+    url: https://www.ittx.com.cn/
+    source_type: company_url
+  -
+    name: 施格自动化
+    url: https://sugarobot.com/
+    source_type: company_url
+
+crawl:
+  max_depth: 0
+  max_pages_per_domain: 1
+  delay_seconds: 2.0
+  timeout_seconds: 20
+  max_response_bytes: 2000000

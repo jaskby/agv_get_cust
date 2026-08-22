@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block title %}销售工作台 · 叉路{% endblock %}
+
+{% block content %}
+  <header class="dispatch-header">
+    <p class="dispatch-header__eyebrow">销售调度台</p>
+    <h1>今天想找什么客户</h1>
+    <p>说出区域、能力和评分要求，发出今天的找客指令。</p>
+  </header>
+
+  <div class="dashboard-grid">
+    <div>
+      <section class="dispatch-command" aria-labelledby="dispatch-command-title">
+        <p class="route-node">ROUTE QUERY / 01</p>
+        <h2 id="dispatch-command-title">发车指令</h2>
+        <form class="company-search" method="get" action="/companies/search" hx-get="/companies/search" hx-target="#dashboard-results" hx-indicator="#search-progress">
+          <label for="dashboard-query">客户条件</label>
+          <input id="dashboard-query" name="q" type="search" placeholder="例如：全国 AGV，70 分以上" required>
+          <button type="submit">开始找客户</button>
+        </form>
+        <p id="search-progress" class="htmx-indicator" aria-live="polite">正在整理客户路线…</p>
+      </section>
+      <div id="dashboard-results" aria-live="polite"></div>
+      <section class="recent-searches" aria-labelledby="recent-searches-title">
+        <p class="route-node">RECENT ROUTES / 03</p>
+        <h2 id="recent-searches-title">最近查询</h2>
+        {% if recent_searches %}
+          <ol id="recent-searches">
+            {% for search in recent_searches %}
+              <li>
+                <a href="{{ search.replay_url }}">{{ search.raw_query }}</a>
+                <span>{{ search.result_count }} 个结果</span>
+              </li>
+            {% endfor %}
+          </ol>
+        {% else %}
+          <p class="empty-state">还没有最近查询。在上方输入客户条件，保存第一条找客路线。</p>
+        {% endif %}
+      </section>
+    </div>
+    <section class="followup-route" aria-labelledby="today-followups-title">
+      <p class="route-node">NEXT ACTION / 02</p>
+      <h2 id="today-followups-title">今日待跟进</h2>
+      {% if due_followups %}
+        <ol class="followup-route__list">{% for company in due_followups %}<li><a href="/companies/{{ company.id }}">{{ company.name }}</a></li>{% endfor %}</ol>
+      {% else %}
+        <p class="empty-state">今天没有到期任务。先发一条找客指令，安排下一段路线。</p>
+      {% endif %}
+    </section>
+  </div>
+{% endblock %}

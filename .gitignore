@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+
+# Local runtime data and exports
+data/
+exports/
+*.sqlite3
+*.db
+*.csv
+*.xlsx
+seeds.yaml
+
+# Local design sessions and secrets
+.superpowers/
+.worktrees/
+.env
+.env.*
+!.env.example
+deploy/production.env
+deploy/secrets/
